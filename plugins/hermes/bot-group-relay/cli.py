@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import sys
 from pathlib import Path
 
@@ -194,6 +195,10 @@ def dispatch(args) -> int:
                 return 130
             except relay_config.relay_protocol.ProtocolMismatch as exc:
                 print(f"配对未完成：{exc}", file=sys.stderr)
+                return 1
+            except ssl.SSLCertVerificationError:
+                print("办公机证书校验失败。请从办公机远程节点页面复制包含 --fingerprint 的完整邀请命令，"
+                      "并核对引擎地址和证书指纹。", file=sys.stderr)
                 return 1
             except Exception as exc:
                 print(f"配对未完成（{type(exc).__name__}），可核对节点状态后重试。", file=sys.stderr)

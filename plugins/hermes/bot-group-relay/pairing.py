@@ -491,10 +491,18 @@ def register_offer(member: str, engine_url: str, invite: str) -> tuple[str, str]
             hmac.new(seed, b'relay-node-key-v1', 'sha256').hexdigest())
 
 
+def _register_url(saved):
+    scope = saved.get('scope')
+    url = saved.get('engine_url') or (scope[1] if isinstance(scope, list) and len(scope) == 3 else '')
+    return url.rstrip('/')
+
+
 def saved_fingerprint(member, url):
     with _LOCK:
         saved = _load_state().get('register') or {}
-        return saved.get('fingerprint', '') if saved.get('member') == member and saved.get('engine_url') == url else ''
+        if url and saved.get('member') == member and _register_url(saved) == url.rstrip('/'):
+            return saved.get('fingerprint', '')
+        return ''
 
 
 def save_register_credential(member: str, credential: str, *, engine_url: str = '', invite: str = '',
@@ -523,9 +531,7 @@ def saved_register(member: str) -> tuple[str, str]:
         saved = _load_state().get('register') or {}
     if not member or saved.get('member') != member:
         return '', ''
-    scope = saved.get('scope')
-    url = saved.get('engine_url') or (scope[1] if isinstance(scope, list) and len(scope) == 3 else '')
-    return url.rstrip('/'), saved.get('credential') or ''
+    return _register_url(saved), saved.get('credential') or ''
 
 
 def load_register_credential(member: str, *, engine_url: str = '', invite: str = '') -> str:

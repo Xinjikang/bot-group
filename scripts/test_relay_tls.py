@@ -49,6 +49,6 @@ class RelayTLSTests(unittest.TestCase):
         with patch('websockets.sync.client.connect') as connect:
             connect.return_value.__enter__.return_value = socket
             with self.assertRaises(ssl.SSLCertVerificationError):
-                with client._connect() as ws:
-                    client._handshake(ws)
+                with client._connect() as (ws, pin):
+                    client._handshake(ws, pin)
             socket.send.assert_not_called()

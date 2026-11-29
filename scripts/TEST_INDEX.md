@@ -36,6 +36,8 @@
 
 远程监听证书并发创建与复用、明文拒绝、错误指纹和旧协议回连保护使用 `python -B -X utf8 -m unittest scripts.test_relay_tls`。原节点从 WS 迁移到 WSS 的登记与网关重连由 `scripts.test_plugin_listen_pairing.FirstJoinTests.test_renewal_command_updates_existing_node_and_waiting_gateway` 覆盖。
 
+自签证书首次配对及指纹持久化使用 `python -B -X utf8 -m unittest scripts.test_plugin_listen_pairing.FirstJoinTests.test_cli_self_signed_first_pairing_requires_trusted_fingerprint scripts.test_plugin_listen_pairing.FirstJoinTests.test_cli_exits_after_pairing_then_gateway_connects_from_disk`。用隔离数据库、临时配对文件和随机回环 WSS 端口验证缺少或传错指纹时的 CLI 提示、仅使用预存指纹配对后网关从磁盘重连，以及旧记录的成员和引擎地址匹配。
+
 同一 Hermes profile 连接多台引擎使用 `python -X utf8 -B -m unittest scripts.test_relay_multiple_engines`。两套临时数据库和引擎进程、随机回环端口、TLS 监听及替身 Hermes 网关验证双向切换、同名会话、并发回信、重连与适配器重启。历史兼容用例读取本地 Git 标签 v0.3.3 和 v0.3.4 的原版插件执行握手与 RPC，需有这两个标签。相关安装与单节点回归见 `scripts.test_relay_installer`、`scripts.test_relay_plugin`、`scripts.test_relay_gateway`、`scripts.test_relay_dialer` 和 `scripts.test_plugin_listen_pairing`。
 
 升级文件清单原子替换：运行 `python -X utf8 -B -m unittest scripts.test_upgrade.ManifestReplaceTest`。使用临时目录和模拟的 Windows 文件占用错误，覆盖占用解除后继续升级、重试耗尽和其他错误保留上一份清单。

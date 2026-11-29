@@ -108,7 +108,7 @@ class RelayClient:
         with connect(uri, ssl=context, proxy=None, open_timeout=10, close_timeout=2, **options) as ws:
             if pin and hashlib.sha256(ws.socket.getpeercert(binary_form=True)).hexdigest() != pin.lower():
                 raise ssl.SSLCertVerificationError('办公机证书与配对指纹不符')
-            yield ws
+            yield ws, pin.lower() if pin else ''
 
     def pair_invitation(self) -> None:
         """Persist administrator confirmation without claiming the gateway's daily link."""
@@ -117,8 +117,8 @@ class RelayClient:
             raise ValueError("missing invitation")
         while not pairing.load_register_credential(self.cfg.member, engine_url=self.cfg.engine_url,
                                                    invite=self.cfg.invite):
-            with self._connect() as ws:
-                if self._handshake(ws, pairing_only=True) is False:
+            with self._connect() as (ws, pin):
+                if self._handshake(ws, pin, pairing_only=True) is False:
                     raise ValueError("invitation rejected")
             if self._credential:
                 return
@@ -131,11 +131,11 @@ class RelayClient:
         if (pairing.saved_register(self.cfg.member) == (self.cfg.engine_url, self.cfg.credential)
                 and (not self.cfg.fingerprint or self.cfg.fingerprint.lower() == saved_pin)):
             return
-        with self._connect() as ws:
-            if not self._handshake(ws):
+        with self._connect() as (ws, pin):
+            if not self._handshake(ws, pin):
                 raise ValueError("relay credential rejected")
         pairing.save_register_credential(self.cfg.member, self.cfg.credential, engine_url=self.cfg.engine_url,
-                                         fingerprint=self.cfg.fingerprint or pairing.saved_fingerprint(self.cfg.member, self.cfg.engine_url))
+                                         fingerprint=pin)
 
     def stop(self) -> None:
         self._stop.set()
@@ -228,9 +228,9 @@ class RelayClient:
             self._refusal = None
             try:
                 with self._connect(ping_interval=20, ping_timeout=5,
-                                     max_size=16 * 1024 * 1024) as ws:
+                                     max_size=16 * 1024 * 1024) as (ws, pin):
                     stage = "auth"
-                    handshake = self._handshake(ws)
+                    handshake = self._handshake(ws, pin)
                     if self._stop.is_set():
                         return
                     if handshake is None:  # Pending or approved; reconnect without opening any streams.
@@ -288,7 +288,7 @@ class RelayClient:
                     self._retry.wait(timeout=relay_config.relay_retry.DELAYS[window.attempts - 1])
                     self._retry.clear()
 
-    def _handshake(self, ws, *, pairing_only=False) -> bool | None:
+    def _handshake(self, ws, verified_pin, *, pairing_only=False) -> bool | None:
         snapshot = mcp_digest.snapshot(self.cfg.mcp_python,
                                        code_version=relay_config.plugin_version())
         from . import pairing
@@ -335,7 +335,7 @@ class RelayClient:
             self._on_status('pending_confirmation')
             return None
         if candidate and kind == 'hello_confirmed':
-            pairing.save_register_credential(self.cfg.member, candidate, fingerprint=self.cfg.fingerprint, **scope)
+            pairing.save_register_credential(self.cfg.member, candidate, fingerprint=verified_pin, **scope)
             self._credential = candidate
             return None
         if candidate or kind != 'hello_ok':

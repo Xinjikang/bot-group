@@ -2159,8 +2159,6 @@ class FirstJoinTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT SUM(redeemed) FROM relay_invitations').fetchone()[0], 1)
 
     def test_new_invitation_with_stale_environment_credential(self):
-        from websockets.sync.client import connect
-
         status, issued = self._admin_post('/relay/invitations')
         self.assertEqual(status, 200)
         config = self.plg['config']
@@ -2179,46 +2177,71 @@ class FirstJoinTests(unittest.TestCase):
 
         client_type = self._load_relay_module().RelayClient
         client = client_type(cfg)
-        with connect(config.ws_url(base), proxy=None) as ws:
-            self.assertIsNone(client._handshake(ws))
+        with client._connect() as (ws, pin):
+            self.assertIsNone(client._handshake(ws, pin))
         self.assertEqual(pairing.load_register_credential(member), 'previous-saved-key')
         self._confirm_invite(issued, member)
-        with connect(config.ws_url(base), proxy=None) as ws:
-            self.assertIsNone(client._handshake(ws))
-        with connect(config.ws_url(base), proxy=None) as ws:
-            self.assertTrue(client_type(cfg)._handshake(ws))
+        with client._connect() as (ws, pin):
+            self.assertIsNone(client._handshake(ws, pin))
+        gateway = client_type(cfg)
+        with gateway._connect() as (ws, pin):
+            self.assertTrue(gateway._handshake(ws, pin))
 
     def test_cli_exits_after_pairing_then_gateway_connects_from_disk(self):
         from argparse import Namespace
         from concurrent.futures import ThreadPoolExecutor
-        from websockets.sync.client import connect
         config, cli = self.plg['config'], self.plg['cli']
+        pairing = self.plg['pairing']
         client_type = self._load_relay_module().RelayClient
         _, issued = self._admin_post('/relay/invitations')
         url = f'https://127.0.0.1:{self._api_client()}'
+        pairing.save_register_credential('remoteB', '', engine_url=url, fingerprint=issued['fingerprint'])
         args = Namespace(command='register', engine_url=url, member='', credential='', invite=issued['invite_token'])
         with patch.object(cli, '_require_authorized'), patch.object(config, 'host_member', return_value='remoteB'), \
                 patch.dict(os.environ, {'BOT_GROUP_ENGINE_URL': '', 'BOT_GROUP_RELAY_INVITE': '',
+                                        'BOT_GROUP_RELAY_FINGERPRINT': '',
                                         'BOT_GROUP_RELAY_CREDENTIAL': '', 'BOT_GROUP_RELAY_MEMBER': ''}):
             with ThreadPoolExecutor(1) as pool:
                 registration = pool.submit(cli.dispatch, args)
                 self._confirm_invite(issued, 'remoteB')
                 self.assertEqual(registration.result(timeout=8), 0)
             self.assertIsNone(relay_server.active_link('remote-remoteB'))
+            self.assertEqual(pairing.saved_fingerprint('remoteB', url), issued['fingerprint'])
             cfg = config.load()
             self.assertEqual((cfg.engine_url, cfg.member, cfg.invite), (url, 'remoteB', ''))
-            with connect(config.ws_url(url), proxy=None) as ws:
-                self.assertTrue(client_type(cfg)._handshake(ws))
+            gateway = client_type(cfg)
+            with patch.dict(os.environ, {'SSL_CERT_FILE': ''}), gateway._connect() as (ws, pin):
+                self.assertTrue(gateway._handshake(ws, pin))
                 link = relay_server.active_link('remote-remoteB')
                 self.assertIsNotNone(link)
                 self.assertEqual(cli.dispatch(args), 0)
                 self.assertIs(relay_server.active_link('remote-remoteB'), link)
             self.assertFalse(self.plg['pairing'].load_register_credential('remoteB', engine_url=url + '-other'))
-            pairing = self.plg['pairing']
             record = pairing._load_state()
             self.assertEqual(record['register'].pop('engine_url'), url)
             pairing._save_state(record)
             self.assertEqual(config.load(), cfg)
+            self.assertEqual(pairing.saved_fingerprint('remoteB', url + '/'), issued['fingerprint'])
+            self.assertFalse(pairing.saved_fingerprint('another-member', url))
+            self.assertFalse(pairing.saved_fingerprint('remoteB', url + '-other'))
+
+    def test_cli_self_signed_first_pairing_requires_trusted_fingerprint(self):
+        from argparse import Namespace
+        from contextlib import redirect_stderr
+        from io import StringIO
+        config, cli = self.plg['config'], self.plg['cli']
+        _, issued = self._admin_post('/relay/invitations')
+        url = f'https://127.0.0.1:{self._api_client()}'
+        with patch.object(cli, '_require_authorized'), patch.object(config, 'host_member', return_value='remoteB'), \
+                patch.dict(os.environ, {'BOT_GROUP_RELAY_FINGERPRINT': '', 'SSL_CERT_FILE': ''}):
+            for pin in ('', '0' * 64):
+                args = Namespace(command='register', engine_url=url, member='', credential='',
+                                 invite=issued['invite_token'], fingerprint=pin)
+                with self.subTest(pin=pin), redirect_stderr(StringIO()) as error:
+                    self.assertEqual(cli.dispatch(args), 1)
+                    self.assertIn('--fingerprint', error.getvalue())
+                    self.assertNotIn(issued['invite_token'], error.getvalue())
+                    self.assertFalse(self.plg['pairing'].load_register_credential('remoteB', engine_url=url))
 
     def test_renewal_command_updates_existing_node_and_waiting_gateway(self):
         from argparse import Namespace
