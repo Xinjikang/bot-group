@@ -1205,7 +1205,7 @@ def _spawn_in_workspace(profile: str, kind: str, signal: str | None, thread_id: 
     for key in ("GROUP_ADMIN_PASSWORD", "GROUP_SECRET", "GROUP_ENGINE_KEY", "GROUP_ENGINE_TOKEN"):
         env.pop(key, None)
     if runtime == "codex":
-        env['CODEX_HOME'] = codex_home
+        native_runtime.configure_codex_environment(env, codex_home)
         # chat 话题内禁任务工具的唯一限制（设计稿第六节）：同 hermes 通道，靠
         # HERMES_CHAT_MODE 物理注册层把关，XDG 上下文给 MCP 精确 thread_id。
         # 协作规则是 Hermes gateway 机制，codex 无此通道——继承自父环境的

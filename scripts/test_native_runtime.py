@@ -9,6 +9,19 @@ from engine import native_runtime
 
 
 class NativeRuntimeTests(unittest.TestCase):
+    def test_codex_proxy_from_instance_and_parent_with_direct_mcp(self):
+        settings = {'HTTPS_PROXY': 'http://proxy.invalid', 'HTTP_PROXY': 'http://other.invalid',
+                    'NO_PROXY': 'internal.example', 'GROUP_ENGINE_KEY': 'private'}
+        with patch('engine.config._dotenv', return_value=settings):
+            env = {'http_proxy': 'http://inherited.invalid'}
+            native_runtime.configure_codex_environment(env, 'selected')
+        self.assertEqual(env['HTTPS_PROXY'], settings['HTTPS_PROXY'])
+        self.assertEqual(env['http_proxy'], 'http://inherited.invalid')
+        self.assertNotIn('HTTP_PROXY', env)
+        self.assertNotIn('GROUP_ENGINE_KEY', env)
+        self.assertEqual(set(env['NO_PROXY'].split(',')), {'internal.example', 'localhost', '127.0.0.1', '::1'})
+        self.assertEqual(env['CODEX_HOME'], 'selected')
+
     def test_selected_codex_settings_remain_authoritative(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder).resolve()

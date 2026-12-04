@@ -20,6 +20,26 @@ def toml_value(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+def configure_codex_environment(env, home):
+    from . import config
+    env['CODEX_HOME'] = home
+    settings = config._dotenv()
+    for name in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'):
+        upper = name.upper()
+        if name not in env and upper not in env:
+            value = settings.get(name) or settings.get(upper)
+            if value:
+                env[upper] = value
+    if any(value for key, value in env.items() if key.lower() in ('http_proxy', 'https_proxy', 'all_proxy')):
+        # The engine's HTTP MCP endpoint must remain reachable directly.
+        bypass = (env.get('no_proxy') or env.get('NO_PROXY') or '').split(',')
+        hosts = dict.fromkeys(host.strip() for host in bypass if host.strip())
+        hosts.update(dict.fromkeys(('localhost', '127.0.0.1', '::1')))
+        env['NO_PROXY'] = ','.join(hosts)
+        if 'no_proxy' in env:
+            env['no_proxy'] = env['NO_PROXY']
+
+
 def codex(bot, *, config_args=(), model_args=(), system_prompt='', resume=None, excluded_mcp=()):
     from . import codex_auth
     from .wake import _codex_bin

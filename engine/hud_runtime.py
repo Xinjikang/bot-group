@@ -217,7 +217,7 @@ def respond(bot, payload):
                            'required': True, 'startup_timeout_sec': 60}
                 config_args += ['-c', 'mcp_servers.project_config=' + native_runtime.toml_value(private)]
             command, home = native_runtime.codex(bot, config_args=config_args, system_prompt=SYSTEM, excluded_mcp=('task_queue',))
-            env['CODEX_HOME'] = home
+            native_runtime.configure_codex_environment(env, home)
             output = scratch / 'answer.json'
             command += ['--output-last-message', str(output), '-']
             report_progress('stage', '正在等待模型响应')

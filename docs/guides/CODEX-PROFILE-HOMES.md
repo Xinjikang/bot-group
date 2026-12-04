@@ -4,6 +4,12 @@ Subprofiles live in `$CODEX_HOME/profiles/<name>/`. Each directory is an indepen
 
 Wizard-created Codex homes always start with `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `sandbox_mode = "workspace-write"`, including when copying an existing configuration source. Their writable roots come from the selected project directories. Windows homes receive an explicit sandbox implementation. See [creation policy](../engineering/PROFILE-CREATE.md). Existing-Bot enrollment preserves approval and sandbox settings, shows advisory notices when either needs attention, and still grants the assigned project directories.
 
+## Proxy settings for background Codex
+
+On Windows, configure the proxy used by the background CLI in the engine instance's `.env` or in the process environment that starts the engine. For a manual HTTP proxy, set `HTTPS_PROXY` to the proxy's full URL (including its listening port). Use `HTTP_PROXY` for HTTP destinations or `ALL_PROXY` for a common proxy. An HTTPS destination can use an HTTP proxy URL. These settings apply to both group members and the project assistant.
+
+The engine inherits process variables first and fills missing proxy variables from the instance configuration. `NO_PROXY` accepts a comma-separated bypass list. The engine includes localhost and the IPv4 and IPv6 loopback addresses for local MCP traffic. Restart the engine after editing its configuration. A Windows PAC URL identifies a configuration script and cannot serve as the proxy endpoint.
+
 ## File authentication synchronization
 
 New Codex profiles inherit `auth.json` from the engine's primary Codex home (`CODEX_HOME`, default `~/.codex`). Selecting a configuration source affects model and runtime configuration; authentication comes from the primary home. A copied file uses `cli_auth_credentials_store = "file"`.
