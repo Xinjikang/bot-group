@@ -14,6 +14,22 @@ from engine import api, db, taskpool, project_workspaces as ws, wake
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_missing_workspace_holds_one_job_and_resumes_after_creation(self):
+        from engine import queue
+        self.assertTrue(wake.enqueue(self.conn, 'dev', 'work', 'manual', project='p'))
+        with patch.object(wake, 'session_busy', return_value=False):
+            self.assertTrue(queue.process_one(self.conn))
+            row = self.conn.execute('SELECT id,status,detail FROM wake_jobs').fetchone()
+            self.assertEqual((row['status'], row['detail']), ('queued', 'workspace_wait'))
+            self.assertFalse(wake.enqueue(self.conn, 'dev', 'work', 'scan:group', project='p'))
+            self.assertFalse(queue.process_one(self.conn))
+            self.assertEqual([r[0] for r in self.conn.execute('SELECT category FROM execution_errors')], ['configuration'])
+            self.create()
+            with patch.object(wake, 'deliver', return_value={'ok': True}) as deliver:
+                self.assertTrue(queue.process_one(self.conn))
+                self.assertEqual(deliver.call_args.kwargs['job_id'], row['id'])
+            self.assertEqual(self.conn.execute('SELECT status FROM wake_jobs').fetchone()[0], 'done')
+
     def set_mode(self, profile, mode):
         return self.client.post('/projects/p/workspaces/' + profile, json={'action': 'set_mode', 'mode': mode})
 

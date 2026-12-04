@@ -173,12 +173,19 @@ if(preview&&Object.keys(draft).some(key=>key!=='wizard')) { preview=null;payload
   });
   dialog.addEventListener('change',e=>{if(!e.target.closest('#project-hud')){clearTimeout(hudTimer);hudTimer=setTimeout(saveHud,150);}});
   const captureResources = () => { if (resourceReaders.length) resourceDrafts = resourceReaders.map(r => ({key: r.key, config: r.read()})); };
+  function resourceSlot(id) {
+    if (el('mode').value === 'shared') return 'shared';
+    const bot = preview.bots.find(item => item.bot_id === id);
+    return bot?.host_profile === 'default' && bot.host_type !== 'relay' ? 'shared' : `bot-${id}`;
+  }
   function renderResourceDrafts() {
     resourceReaders = []; el('resources').replaceChildren();
     for (const resource of resourceDrafts) {
       const card = document.createElement('details'), title = document.createElement('summary'), fields = document.createElement('div');
       const bot = preview.bots.find(b => `bot-${b.bot_id}` === resource.key);
-title.textContent = resource.key === 'shared' ? window.t('imp_shared_root_n', [members.size]) : window.t('imp_worktree_of', [bot?.display_name || bot?.host_profile || resource.key]);
+      title.textContent = resource.key === 'shared'
+        ? window.t('imp_shared_root_n', [[...members.keys()].filter(id => resourceSlot(id) === 'shared').length])
+        : window.t('imp_worktree_of', [bot?.display_name || bot?.host_profile || resource.key]);
       card.open = true; card.append(title, fields); el('resources').append(card);
       resourceReaders.push({key: resource.key, read: workspaceResourceForm(fields, resource.config)});
     }
@@ -579,7 +586,7 @@ status(window.t('imp_agents_confirm_required'), true); return;
     if (step === 4) {
 const current = ++version; lock(true); status(window.t('imp_generating_resources'));
       try {
-        const slots = el('mode').value === 'shared' ? ['shared'] : [...members.keys()].map(id => `bot-${id}`);
+        const slots = el('mode').value === 'shared' ? ['shared'] : [...members.keys()].map(resourceSlot);
         const draft = buildPayload();
         draft.workspace_resources = resourceDrafts.filter(r => slots.includes(r.key));
         resourceDrafts = draft.workspace_resources;

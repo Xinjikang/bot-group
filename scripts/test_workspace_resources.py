@@ -17,6 +17,29 @@ class ResourceTests(unittest.TestCase):
     reviewed = setup_tests.SetupTests.reviewed
     submit = setup_tests.SetupTests.submit
 
+    def test_codex_default_handle_shares_main_across_wizard_and_mode_switch(self):
+        self.conn.execute("UPDATE bots SET profile='default' WHERE id=?", (self.ids[1],))
+        self.conn.commit()
+        result, body = self.setup_project(True)
+        project = result['project']
+        member = self.conn.execute('SELECT profile FROM project_members WHERE project=? AND bot_id=?',
+                                   (project, self.ids[1])).fetchone()[0]
+        self.assertNotEqual(member, 'default')
+        self.assertIn('shared', [r['key'] for r in body['workspace_resources']])
+        self.assertEqual(wake._workdir_for(member, project), body['root'])
+        self.assertIsNone(self.conn.execute('SELECT path FROM project_workspaces WHERE project=? AND profile=?',
+                                            (project, member)).fetchone())
+        for mode in ('shared', 'worktree'):
+            response = self.client.patch('/projects/' + project, json={'directory_mode': mode})
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(wake._workdir_for(member, project), body['root'])
+        from engine import project_workspaces
+        selected = project_workspaces.manage(project, member, {'action': 'create'}, 'user')['path']
+        self.assertEqual(wake._workdir_for(member, project), selected)
+        self.conn.execute('DELETE FROM project_workspace_modes WHERE project=? AND profile=?', (project, member))
+        self.conn.commit()
+        self.assertEqual(wake._workdir_for(member, project), selected)
+
     def setup_project(self, worktree=False):
         body = self.configured_setup(new=True) if worktree else self.configured()
         body['members'].append({'bot_id': self.ids[1], 'role': '', 'permissions': []})

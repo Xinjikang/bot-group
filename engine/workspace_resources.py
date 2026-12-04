@@ -117,7 +117,15 @@ def plan(conn, body):
     drafts = {r['key']: r['config'] for r in supplied if isinstance(r['key'], str)}
     if len(drafts) != len(supplied):
         raise HTTPException(400, '工作区资源标识重复或无效')
-    slots = ['shared'] if body.get('directory_mode', 'shared') == 'shared' else [f"bot-{m['bot_id']}" for m in body.get('members', [])]
+    slots = ['shared']
+    if body.get('directory_mode') == 'worktree':
+        slots = []
+        for member in body.get('members', []):
+            bot = conn.execute('SELECT profile,host_type FROM bots WHERE id=?', (member['bot_id'],)).fetchone()
+            shared = bot and bot['profile'] == 'default' and bot['host_type'] != 'relay'
+            slot = 'shared' if shared else f"bot-{member['bot_id']}"
+            if slot not in slots:
+                slots.append(slot)
     if set(drafts) - set(slots):
         raise HTTPException(409, '成员或协作模式已变化，请重新确认工作区资源')
     others = [json.loads(r['config']) for r in records(conn)]

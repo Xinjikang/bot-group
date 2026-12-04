@@ -177,7 +177,7 @@ def preview(body):
             from . import workspace_resources
             extra['workspace_resources'] = workspace_resources.plan(conn, {**body, 'root': root})
         bots = [dict(r) for r in conn.execute(
-            "SELECT b.id AS bot_id,b.profile AS host_profile,b.display_name,b.runtime,"
+            "SELECT b.id AS bot_id,b.profile AS host_profile,b.display_name,b.runtime,b.host_type,"
             "m.profile AS member_profile FROM bots b LEFT JOIN members m ON m.bot_id=b.id "
             "WHERE b.profile<>'user' ORDER BY b.id")]
     finally:
@@ -332,7 +332,11 @@ def _submit(body, actor):
                     baseline = preparation.commit_selected(file_plan['git_plan'])
                     if body.get('directory_mode') == 'worktree':
                         progress.phase(body, '准备并校验成员工作区')
-                        preparation.workspaces(conn, project, handles.values(), body['worktree_root'], baseline)
+                        p = ws.project(conn, project)
+                        independent = [handle for handle in handles.values()
+                                       if ws.member_mode(conn, p, handle) == 'worktree']
+                        if independent:
+                            preparation.workspaces(conn, project, independent, body['worktree_root'], baseline)
                         ws.inspect(root, root)
             if 'workspace_resources' in body:
                 p = ws.project(conn, project)

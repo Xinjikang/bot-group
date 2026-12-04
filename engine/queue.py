@@ -142,6 +142,13 @@ def process_one(conn) -> bool:
                 if candidate["trigger"] != expected:
                     _discard_queued(conn, candidate["id"], "superseded topic recovery")
                     continue
+        if candidate['detail'] == 'workspace_wait':
+            from fastapi import HTTPException
+            from .project_workspaces import launch_directory
+            try:
+                launch_directory(conn, candidate['project'], candidate['profile'])
+            except HTTPException:
+                continue
         from . import hermes_delegations, hermes_gateway, hermes_task_recovery
         if hermes_task_recovery.holds_wake(conn, candidate):
             continue
@@ -227,7 +234,11 @@ def process_one(conn) -> bool:
         current = conn.execute('SELECT status FROM wake_jobs WHERE id=?', (job['id'],)).fetchone()
         if current is None or current['status'] == 'cancelled':
             return True
-        if result.get("busy"):
+        if result.get('workspace_wait'):
+            conn.execute("UPDATE wake_jobs SET status='queued', started_at=NULL, detail='workspace_wait' "
+                         "WHERE id=? AND status='running'", (job['id'],))
+            conn.commit()
+        elif result.get("busy"):
             conn.execute("UPDATE wake_jobs SET status='queued',started_at=NULL WHERE id=?", (job["id"],))
             conn.commit()
         elif result.get("ok"):

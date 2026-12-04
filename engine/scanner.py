@@ -131,6 +131,10 @@ def scan_inbox(conn) -> int:
             # req#82 R2：整组陈旧 → 显式 failed 终态 + 通知（不静默丢）。
             from .session_adapter import _SWITCH_LOCK
             with _SWITCH_LOCK:
+                if conn.execute("SELECT 1 FROM wake_jobs WHERE profile=? AND project=? AND kind='work' "
+                                "AND status IN ('queued','running') AND detail='workspace_wait'",
+                                (profile, project)).fetchone():
+                    continue
                 if wake.session_busy(profile, 'work', None, project):
                     continue
                 _finalize_stale_group(conn, profile, project)

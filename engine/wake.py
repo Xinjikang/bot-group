@@ -1020,7 +1020,16 @@ def _spawn_in_workspace(profile: str, kind: str, signal: str | None, thread_id: 
         finally:
             conn.close()
     if remote_workspace is None:
-        workdir = _workdir_for(profile, project)
+        from fastapi import HTTPException
+        try:
+            workdir = _workdir_for(profile, project)
+        except HTTPException as exc:
+            import uuid
+            detail = 'local_workspace: ' + str(exc.detail)
+            _report_execution_error(profile, project, thread_id, session_name(profile, kind, thread_id, project),
+                                    f'workspace:{job_id}' if job_id is not None else uuid.uuid4().hex,
+                                    detail, parent_id=trigger_msg_id)
+            return {'ok': False, 'workspace_wait': True, 'failure_handled': True, 'detail': detail}
         from . import project_rules
         project_rules.sync(project, workdir)
     else:

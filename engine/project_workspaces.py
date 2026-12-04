@@ -88,7 +88,16 @@ def member_mode(conn, p, profile):
         return 'shared'
     row = conn.execute('SELECT mode FROM project_workspace_modes WHERE project=? AND profile=?',
                        (p['name'], profile)).fetchone()
-    return row['mode'] if row else ('shared' if profile == 'default' else 'worktree')
+    if row:
+        return row['mode']
+    from .bot_identity import resolve
+    bot = resolve(conn, p['name'], profile)
+    host_profile = bot['profile'] if bot and bot['host_type'] != 'relay' else profile
+    if host_profile == 'default' and profile != 'default' and conn.execute(
+            'SELECT 1 FROM project_workspaces WHERE project=? AND profile=?', (p['name'], profile)).fetchone():
+        # Older assignments can predate per-member mode records.
+        return 'worktree'
+    return 'shared' if host_profile == 'default' else 'worktree'
 
 
 def selected_path(conn, p, profile):

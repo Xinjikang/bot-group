@@ -89,8 +89,10 @@ enabled=false
         trees = self.root / 'trees'
         self.conn.execute("UPDATE projects SET directory_mode='worktree',worktree_root=? WHERE name='p'", (str(trees),))
         self.conn.commit()
-        member = self.join()
-        _, policy = self.policy()
+        named = self.config('default_permissions=":workspace"\n', 'member.config.toml')
+        member = self.join(profile='member')
+        config = tomlkit.parse(named.read_text(encoding='utf-8'))
+        policy = config['permissions'][config['default_permissions']]
         self.assertEqual(policy['filesystem'], {(trees / member).as_posix(): 'write',
                                                 (self.root / 'reports').as_posix(): 'write'})
 
@@ -101,9 +103,9 @@ enabled=false
         original = tomlkit.dumps({'default_permissions': 'restricted', 'permissions': {
             'restricted': {'extends': ':read-only', 'filesystem': {
                 (self.root / 'reports').as_posix(): 'deny'}}}})
-        path = self.config(original)
+        path = self.config(original, 'member.config.toml')
         response = self.client.post('/bots/register', json={'project': 'p', 'host_type': 'codex',
-            'profile': 'default', 'config_root': str(path.parent)})
+            'profile': 'member', 'config_root': str(path.parent)})
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(path.read_bytes(), original.encode('utf-8'))
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM project_members').fetchone()[0], 0)

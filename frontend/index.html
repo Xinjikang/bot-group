@@ -2198,6 +2198,8 @@ $("#pj-detail-form").addEventListener("submit", async (e) => {
   const owner_profile = $("#pj-d-owner").value;
   const directory_mode = $("#pj-d-mode").value;
   const worktree_root = $("#pj-d-worktree").value.trim();
+  const switchedToWorktree = !isNew && directory_mode === 'worktree' &&
+    S.projects.find(project => project.name === orig)?.directory_mode !== 'worktree';
   if (!name || !root) return;
   try {
     if (isNew || !orig) {
@@ -2208,13 +2210,14 @@ $("#pj-detail-form").addEventListener("submit", async (e) => {
       await api(`/projects/${encodeURIComponent(orig)}`, {
         method: "PATCH", body: JSON.stringify({ display_name: name, root, description: desc, owner_profile, directory_mode, worktree_root }) });
     }
-    closeDialogAnchored($("#dlg-project-detail"));
+    if (!switchedToWorktree) closeDialogAnchored($("#dlg-project-detail"));
     await loadProjects();
     if (isNew || (S.currentProject && !S.projects.find(x => x.name === S.currentProject))) {
       // 新建完成后使用服务端返回的稳定 ID。
       selectProject(projectId);
     }
     await loadThreads();
+    if (switchedToWorktree) selectProjectTab('members');
     renderProjectBar();
     renderThreads();
     loadTasks();

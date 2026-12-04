@@ -59,6 +59,14 @@ class StaleGroupFailureTests(unittest.TestCase):
         return [r["status"] for r in self.conn.execute(
             "SELECT status FROM inbox WHERE profile=? ORDER BY message_id", (profile,)).fetchall()]
 
+    def test_workspace_wait_preserves_unread_after_stale_threshold(self):
+        self._insert_p2p(1, 'be-dev-01', '2020-01-01T00:00:00')
+        wake.enqueue(self.conn, 'be-dev-01', 'work', '@msg', project='bot-group')
+        self.conn.execute("UPDATE wake_jobs SET detail='workspace_wait' WHERE profile='be-dev-01'")
+        self.conn.commit()
+        scanner.scan_inbox(self.conn)
+        self.assertEqual(self._inbox_status('be-dev-01'), ['pending'])
+
     def test_stale_group_becomes_failed(self):
         """整组陈旧（超 30min）→ 转 failed 终态，不再 pending。"""
         self._insert_p2p(1, "be-dev-01", "2020-01-01T00:00:00")
