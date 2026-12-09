@@ -43,6 +43,27 @@ class HermesCompatibilityTests(unittest.TestCase):
         (self.source / 'hermes_state.py').write_text('class SessionDB:\n' + methods, encoding='utf-8')
         (self.source / 'hermes_state_registry.py').write_text('def acquire(path): pass\n', encoding='utf-8')
 
+    def write_gateway_source(self, broken_state=''):
+        """Model the 0.23.6 / v1.0.0 gateway layout: entry modules plus a dynamic stand-in."""
+        cli = self.source / 'hermes_cli'
+        cli.mkdir(parents=True, exist_ok=True)
+        (cli / '__init__.py').write_text('__version__ = "0.23.6"\n', encoding='utf-8')
+        (cli / 'gateway_runtime_cli.py').write_text('', encoding='utf-8')
+        (cli / 'gateway_chat_startup.py').write_text('', encoding='utf-8')
+        if broken_state:
+            state = broken_state
+        else:
+            state = (
+                '_LOCAL = {"SessionDB": _SessionDB}\n'
+                'class _SessionDB:\n'
+                '    def create_session(self, *a): pass\n'
+                'def __getattr__(name):\n'
+                '    if name in _LOCAL:\n'
+                '        return _LOCAL[name]\n'
+                '    raise AttributeError(name)\n'
+            )
+        (self.source / 'hermes_state.py').write_text(state, encoding='utf-8')
+
     def test_venv_layout(self):
         self.assertEqual(session_adapter._hermes_src(), self.source)
         self.assertEqual(install.detect_runtime()['hermes']['source'], str(self.source))
@@ -188,6 +209,44 @@ class HermesCompatibilityTests(unittest.TestCase):
         (self.source / 'hermes_state_mixins.py').write_bytes((self.source / 'hermes_state.py').read_bytes())
         (self.source / 'hermes_state.py').write_text('from hermes_state_mixins import SessionDB as Base\nclass SessionDB(Base): pass\n')
         self.assertEqual(runtime.inspect_source(self.source)['status'], 'compatible')
+
+    def test_gateway_layout_dynamic_standin_is_compatible(self):
+        """req#185 #348：网关布局的 SessionDB 动态导出不再误报缺七方法。"""
+        self.write_gateway_source()
+        result = runtime.inspect_source(self.source)
+        self.assertEqual((result['status'], result['mode'], result['session_check']),
+                         ('compatible', 'gateway', 'gateway'))
+        self.assertNotIn('hermes_state', sys.modules)
+        diagnostic = runtime.diagnostic(self.home)
+        self.assertEqual((diagnostic['status'], diagnostic.get('mode')),
+                         ('compatible', 'gateway'))
+
+    def test_gateway_layout_does_not_parse_legacy_module(self):
+        """网关自检只读入口布局：legacy 模块语法错误也不影响安装判定。"""
+        self.write_gateway_source(broken_state='def broken(\n')
+        result = runtime.inspect_source(self.source)
+        self.assertEqual((result['status'], result['mode']), ('compatible', 'gateway'))
+        self.assertNotIn('hermes_state', sys.modules)
+
+    def test_legacy_dynamic_alias_export_is_recognized(self):
+        (self.source / 'hermes_state_impl.py').write_text(
+            'class SessionDB:\n' + ''.join(f'    def {name}(self, *args): pass\n' for name in runtime.SESSION_METHODS),
+            encoding='utf-8')
+        (self.source / 'hermes_state.py').write_text(
+            'from hermes_state_impl import SessionDB\n', encoding='utf-8')
+        result = runtime.inspect_source(self.source)
+        self.assertEqual((result['status'], result['mode'], result['session_check']),
+                         ('compatible', 'legacy', 'dynamic'))
+        self.assertIn('动态导出', result.get('reason', ''))
+
+    def test_legacy_missing_sessiondb_reports_accurate_reason(self):
+        (self.source / 'hermes_state.py').write_text('x = 1\n', encoding='utf-8')
+        with self.assertRaises(runtime.HermesCompatibilityError) as caught:
+            runtime.inspect_source(self.source)
+        message = str(caught.exception)
+        self.assertIn('未定义 SessionDB', message)
+        for name in runtime.SESSION_METHODS:
+            self.assertIn(name, message)
 
     def test_missing_required_method_fails_static_and_runtime(self):
         self.write_source(missing=('get_compression_tip',))

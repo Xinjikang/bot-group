@@ -174,8 +174,33 @@ def source_directory(home: Path, entry: str | None = None) -> Path:
     return found
 
 
+def _exports_session_db_dynamically(module_tree) -> bool:
+    """SessionDB 经模块级绑定、别名导入、__getattr__ 或映射表动态提供，静态无法确认方法。"""
+    for node in module_tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == '__getattr__':
+            return True
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == 'SessionDB' for t in node.targets):
+                return True
+            if isinstance(node.value, ast.Dict) and any(
+                    isinstance(k, ast.Constant) and k.value == 'SessionDB' for k in node.value.keys):
+                return True
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == 'SessionDB':
+            return True
+        if isinstance(node, ast.ImportFrom) and any(alias.name == 'SessionDB' for alias in node.names):
+            return True
+        if isinstance(node, ast.Import) and any(alias.asname == 'SessionDB' for alias in node.names):
+            return True
+    return False
+
+
 def inspect_source(source: Path) -> dict:
-    """Read declared capabilities without importing source or opening a database."""
+    """Read declared capabilities without importing source or opening a database.
+
+    网关布局只确认网关入口（会话读写走网关协议，实时能力在连接时校验）；
+    legacy 布局静态核对 SessionDB 七方法与 registry.acquire，动态导出单独识别，
+    确实缺失给出准确原因；读不了或解析失败按「无法确认」报告。
+    """
     trees = {}
     def tree(module):
         if module not in trees:
@@ -202,15 +227,37 @@ def inspect_source(source: Path) -> dict:
         return result
 
     try:
-        available = methods('hermes_state', 'SessionDB', set())
-        missing = [name for name in SESSION_METHODS if name not in available]
-        if not any(isinstance(n, ast.FunctionDef) and n.name == 'acquire' for n in tree('hermes_state_registry').body):
-            missing.append('hermes_state_registry.acquire')
+        gateway = gateway_source(source)
         mode = 'native' if (source / 'hermes_state_ids.py').is_file() else 'legacy'
-        if mode == 'native' and not any(isinstance(n, ast.FunctionDef) and n.name == 'new_session_id' for n in tree('hermes_state_ids').body):
-            missing.append('hermes_state_ids.new_session_id')
-        if missing:
-            raise HermesCompatibilityError(f'Hermes 缺少会话接口 {", ".join(missing)}；请更新 Hermes；源码：{source}')
+        reason = ''
+        if gateway:
+            # 网关模式经网关协议读写会话：安装自检只确认网关入口布局，
+            # 实时连通性与协议能力在连接时校验（HERMES-COMPATIBILITY.md），静态通过不兜底放行。
+            session_check = 'gateway'
+            reason = '网关布局：安装自检只确认网关入口，实时能力在连接时校验'
+        else:
+            session_check = 'complete'
+            missing = []
+            state_tree = tree('hermes_state')
+            cls = next((n for n in state_tree.body if isinstance(n, ast.ClassDef) and n.name == 'SessionDB'), None)
+            if cls is not None:
+                available = methods('hermes_state', 'SessionDB', set())
+                missing = [name for name in SESSION_METHODS if name not in available]
+            elif _exports_session_db_dynamically(state_tree):
+                session_check = 'dynamic'
+                reason = 'hermes_state.SessionDB 为动态导出，静态无法确认方法；实际接口在执行前由运行时校验'
+            else:
+                missing = list(SESSION_METHODS)
+            if not any(isinstance(n, ast.FunctionDef) and n.name == 'acquire' for n in tree('hermes_state_registry').body):
+                missing.append('hermes_state_registry.acquire')
+            if mode == 'native' and not any(isinstance(n, ast.FunctionDef) and n.name == 'new_session_id' for n in tree('hermes_state_ids').body):
+                missing.append('hermes_state_ids.new_session_id')
+            if missing:
+                if cls is None:
+                    raise HermesCompatibilityError(
+                        f'Hermes 缺少会话接口 {", ".join(missing)}：源码未定义 SessionDB 且无动态导出；'
+                        f'请更新 Hermes；源码：{source}')
+                raise HermesCompatibilityError(f'Hermes 缺少会话接口 {", ".join(missing)}；请更新 Hermes；源码：{source}')
         version = ''
         version_file = source / 'hermes_cli/__init__.py'
         if version_file.is_file():
@@ -218,9 +265,13 @@ def inspect_source(source: Path) -> dict:
                 if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '__version__' for t in node.targets):
                     if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                         version = node.value.value
-        return {'source': str(source), 'version': version, 'session_ids': mode, 'status': 'compatible', 'check': 'static'}
+        result = {'source': str(source), 'version': version, 'session_ids': mode, 'status': 'compatible',
+                  'check': 'static', 'mode': 'gateway' if gateway else 'legacy', 'session_check': session_check}
+        if reason:
+            result['reason'] = reason
+        return result
     except (OSError, SyntaxError) as exc:
-        raise HermesCompatibilityError(f'Hermes 会话源码无法检查：{source}；请修复或更新 Hermes；{exc}') from exc
+        raise HermesCompatibilityError(f'Hermes 会话源码无法检查（无法确认）：{source}；请修复或更新 Hermes；{exc}') from exc
 
 
 def prepare_source(source: Path) -> None:

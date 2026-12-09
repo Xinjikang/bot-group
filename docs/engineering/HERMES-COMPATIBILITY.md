@@ -18,7 +18,11 @@ Windows 支持纯转发 CMD/BAT，以及 Hermes 0.22.x 安装器生成的单条 
 
 ## 能力与会话
 
-安装与启动检查静态读取源码声明，输出源码路径、版本、ID 模式及兼容状态，保持数据库和源码执行隔离。执行前检查实际导入来源、`hermes_state_registry.acquire` 与 SessionDB 的 `create_session`、`get_session`、`set_session_title`、`resolve_session_by_title`、`delete_session_if_empty`、`get_compression_tip`、`close`。
+安装与启动检查静态读取源码声明，输出源码路径、版本、ID 模式、接入模式（`mode`：`gateway`/`legacy`）及兼容状态，保持数据库和源码执行隔离（只读：不导入源码、不创建 profile 或会话数据库、不启动网关）。执行前检查实际导入来源、`hermes_state_registry.acquire` 与 SessionDB 的 `create_session`、`get_session`、`set_session_title`、`resolve_session_by_title`、`delete_session_if_empty`、`get_compression_tip`、`close`。
+
+网关布局（`hermes_cli/gateway_runtime_cli.py` 与 `gateway_chat_startup.py` 齐备）按网关入口判定：会话读写经网关协议，安装自检只确认入口布局，不再静态核对 SessionDB 七方法；实时连通性与协议能力在连接时校验，静态通过不兜底放行。该布局下报告 `mode: "gateway"`、`session_check: "gateway"` 并附区分安装检测与实时连通性的说明。
+
+旧版（legacy）布局保留七方法静态核对，并区分三态：SessionDB 为动态导出（模块级绑定、别名导入、`__getattr__`、映射表）时静态无法确认方法，报告 `session_check: "dynamic"` 不判缺失，实际接口仍由执行前导入校验；未定义 SessionDB 且无动态导出按确实缺失报准确原因；源码读不了或解析失败按「无法确认」报告。
 
 新版调用 `hermes_state_ids.new_session_id()`。该模块文件缺失的旧版采用其 CLI 原有的时间戳加六位 UUID 十六进制格式。模块存在时的内部依赖、语法或接口异常会明确失败。数据库创建、标题设置和失败清理由原生 SessionDB 执行。
 
