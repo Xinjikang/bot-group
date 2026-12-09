@@ -187,7 +187,7 @@ def _exports_session_db_dynamically(module_tree) -> bool:
                 return True
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == 'SessionDB':
             return True
-        if isinstance(node, ast.ImportFrom) and any(alias.name == 'SessionDB' for alias in node.names):
+        if isinstance(node, ast.ImportFrom) and any((alias.asname or alias.name) == 'SessionDB' for alias in node.names):
             return True
         if isinstance(node, ast.Import) and any(alias.asname == 'SessionDB' for alias in node.names):
             return True
@@ -238,6 +238,7 @@ def inspect_source(source: Path) -> dict:
         else:
             session_check = 'complete'
             missing = []
+            absent_reason = ''
             state_tree = tree('hermes_state')
             cls = next((n for n in state_tree.body if isinstance(n, ast.ClassDef) and n.name == 'SessionDB'), None)
             if cls is not None:
@@ -248,16 +249,14 @@ def inspect_source(source: Path) -> dict:
                 reason = 'hermes_state.SessionDB 为动态导出，静态无法确认方法；实际接口在执行前由运行时校验'
             else:
                 missing = list(SESSION_METHODS)
+                absent_reason = '：源码未定义 SessionDB 且无动态导出'
             if not any(isinstance(n, ast.FunctionDef) and n.name == 'acquire' for n in tree('hermes_state_registry').body):
                 missing.append('hermes_state_registry.acquire')
             if mode == 'native' and not any(isinstance(n, ast.FunctionDef) and n.name == 'new_session_id' for n in tree('hermes_state_ids').body):
                 missing.append('hermes_state_ids.new_session_id')
             if missing:
-                if cls is None:
-                    raise HermesCompatibilityError(
-                        f'Hermes 缺少会话接口 {", ".join(missing)}：源码未定义 SessionDB 且无动态导出；'
-                        f'请更新 Hermes；源码：{source}')
-                raise HermesCompatibilityError(f'Hermes 缺少会话接口 {", ".join(missing)}；请更新 Hermes；源码：{source}')
+                raise HermesCompatibilityError(
+                    f'Hermes 缺少会话接口 {", ".join(missing)}{absent_reason}；请更新 Hermes；源码：{source}')
         version = ''
         version_file = source / 'hermes_cli/__init__.py'
         if version_file.is_file():

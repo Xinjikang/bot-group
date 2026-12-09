@@ -248,6 +248,56 @@ class HermesCompatibilityTests(unittest.TestCase):
         for name in runtime.SESSION_METHODS:
             self.assertIn(name, message)
 
+    def test_legacy_renamed_alias_binding_is_recognized(self):
+        """node2274：from impl import Store as SessionDB 按本模块绑定名识别为动态导出。"""
+        (self.source / 'hermes_state_impl.py').write_text(
+            'class Store:\n' + ''.join(f'    def {name}(self, *args): pass\n' for name in runtime.SESSION_METHODS),
+            encoding='utf-8')
+        (self.source / 'hermes_state.py').write_text(
+            'from hermes_state_impl import Store as SessionDB\n', encoding='utf-8')
+        result = runtime.inspect_source(self.source)
+        self.assertEqual((result['status'], result['mode'], result['session_check']),
+                         ('compatible', 'legacy', 'dynamic'))
+
+    def test_legacy_alias_binding_other_name_is_not_sessiondb(self):
+        """node2274：from impl import SessionDB as Other 不在本模块绑定 SessionDB，应判确实缺失。"""
+        (self.source / 'hermes_state_impl.py').write_text(
+            'class SessionDB:\n' + ''.join(f'    def {name}(self, *args): pass\n' for name in runtime.SESSION_METHODS),
+            encoding='utf-8')
+        (self.source / 'hermes_state.py').write_text(
+            'from hermes_state_impl import SessionDB as Other\n', encoding='utf-8')
+        with self.assertRaises(runtime.HermesCompatibilityError) as caught:
+            runtime.inspect_source(self.source)
+        message = str(caught.exception)
+        self.assertIn('未定义 SessionDB', message)
+        for name in runtime.SESSION_METHODS:
+            self.assertIn(name, message)
+
+    def test_legacy_dynamic_export_missing_acquire_reports_only_acquire(self):
+        """node2274：动态导出与缺 acquire 并存时只列确实缺失的接口，不误称无动态导出。"""
+        (self.source / 'hermes_state.py').write_text(
+            '_LOCAL = {"SessionDB": _SessionDB}\n'
+            'class _SessionDB:\n'
+            '    def create_session(self, *a): pass\n'
+            'def __getattr__(name):\n'
+            '    if name in _LOCAL:\n'
+            '        return _LOCAL[name]\n'
+            '    raise AttributeError(name)\n', encoding='utf-8')
+        (self.source / 'hermes_state_registry.py').write_text(
+            'def release(db): pass\n', encoding='utf-8')
+        with self.assertRaises(runtime.HermesCompatibilityError) as caught:
+            runtime.inspect_source(self.source)
+        message = str(caught.exception)
+        self.assertIn('hermes_state_registry.acquire', message)
+        self.assertNotIn('未定义 SessionDB', message)
+
+    def test_legacy_syntax_error_reports_unconfirmed(self):
+        """node2274：hermes_state.py 解析失败按「无法确认」报告。"""
+        (self.source / 'hermes_state.py').write_text('def broken(\n', encoding='utf-8')
+        with self.assertRaises(runtime.HermesCompatibilityError) as caught:
+            runtime.inspect_source(self.source)
+        self.assertIn('无法确认', str(caught.exception))
+
     def test_missing_required_method_fails_static_and_runtime(self):
         self.write_source(missing=('get_compression_tip',))
         for check in (runtime.inspect_source, runtime.prepare_source):
