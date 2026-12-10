@@ -80,6 +80,8 @@ MCP 初始化失败恢复使用现有终态结果与 `session.mutate editor_mcp`
 
 旧 CLI 会话通过官方 `session.export` 和 `session.mutate import` 建立确定 ID 的 ACP 副本，原会话完整保留，映射记录在 `hermes_session_migrations`。活动会话先等待终态。`/new` 使用 `session.create`，绑定 generation 按现有流程递增。本地恢复、标题查找和思考记录分别使用 `session.resume`、`session.list`、`session.export`。压缩后的逻辑会话由 Hermes 解析。
 
+远程 Relay 会话按标题或已存 ID 绑定、轮换凭据、撤销订阅及刷新配置时，通过 `session.resume(omit_messages=true)` 获取状态快照。配置未变时同时传入 `editor` 恢复私有 MCP 传输。引擎依赖快照中的运行状态、待处理请求、会话信息、版本和订阅 ID，省去历史正文传输。本地会话沿用原有请求参数。停止工作任务时定位回滚消息、核对执行中追加指令的消费记录仍需完整正文。
+
 远程执行过程由 `engine/remote_reasoning.py` 直接分页调用 `session.transcript`，接口缺失时使用 `session.resume(omit_messages=true)` 和 `session.export`。窗口、兼容与日志字段见[增量读取设计](../design/2026-12-10-remote-transcript.md)。
 
 思考记录导出使用独立只读连接，响应上限为 64 MiB；控制连接继续使用 8 MiB 上限。超限导出明确返回读取错误，其连接关闭与业务提交、回执查询连接隔离；历史内容、思考窗口和原生会话保持原有语义。

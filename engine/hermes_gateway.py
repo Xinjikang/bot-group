@@ -125,13 +125,13 @@ def _binding(conn, client, bot, project, profile, kind, thread_id, title, workdi
             raise GatewayRefusal('session_runtime_mismatch')
         if row['switching']:
             raise GatewayRefusal('session_switch_pending')
-        snapshot = sessions.attach(client, row['session_id'])
+        snapshot = sessions.attach(client, row['session_id'], **sessions.state_resume_options(client))
     else:
         found = sessions.initialization_rpc(client, 'session.list', title=title)['sessions']
         if len(found) > 1:
             raise GatewayRefusal('ambiguous_session_title')
         if found:
-            snapshot = sessions.attach(client, found[0]['session_id'])
+            snapshot = sessions.attach(client, found[0]['session_id'], **sessions.state_resume_options(client))
         else:
             prompt = wake.wake_system_prompt(kind, project, workdir, remote_workspace=remote_workspace)
             request_id = uuid.uuid5(uuid.NAMESPACE_URL, repr(key) + ':' + prompt_state.digest(prompt)).hex

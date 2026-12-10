@@ -34,6 +34,12 @@ def mutate(client, snapshot, operation, payload, *, request_id=None):
         expected_generation=snapshot['execution_generation'], operation=operation, payload=payload)
 
 
+def state_resume_options(client):
+    """Only opt remote control requests into compact snapshots; history consumers need messages."""
+    from .hermes_gateway import RelayLease
+    return {'omit_messages': True} if isinstance(client, RelayLease) else {}
+
+
 def attach(client, session_id, *, omit_messages=False):
     options = {'omit_messages': True} if omit_messages else {}
     return initialization_rpc(client, 'session.resume', session_id=session_id, **options)
@@ -57,6 +63,7 @@ def configure(client, snapshot, *, workdir, model_args, server,
     """Apply changed policy and restore an unchanged private MCP transport on resume."""
     previous = previous or {}
     sid = snapshot['session_id']
+    resume_options = state_resume_options(client)
     if snapshot['info']['source'] != 'acp':
         raise GatewayRefusal('editor_mcp_requires_acp_session')
     if snapshot['running'] or snapshot['pending']:
@@ -66,7 +73,7 @@ def configure(client, snapshot, *, workdir, model_args, server,
         raise GatewayRefusal('invalid_edit_approval_policy')
     if snapshot['info'].get('cwd') != workdir:
         mutate(client, snapshot, 'workspace', {'cwd': workdir})
-        snapshot = attach(client, sid)
+        snapshot = attach(client, sid, **resume_options)
     options = dict(zip(model_args[::2], model_args[1::2]))
     model = {k: options[k] for k in ('--model', '--provider') if k in options}
     if refresh_model and '--model' in options and model != previous.get('applied_model'):
@@ -79,7 +86,7 @@ def configure(client, snapshot, *, workdir, model_args, server,
             if exc.reason != 'model_resolution_failed':
                 raise
             receipt = {'status': exc.reason}
-        snapshot = attach(client, sid)
+        snapshot = attach(client, sid, **resume_options)
         if not (receipt.get('operation') == 'model' and receipt.get('session_id') == sid
                 and receipt.get('model') and isinstance(receipt.get('revision'), int)
                 and not receipt.get('status')):
@@ -90,17 +97,17 @@ def configure(client, snapshot, *, workdir, model_args, server,
         mutate(client, snapshot, 'reasoning', {'effort': options['--reasoning']})
         if reasoning_applied:
             reasoning_applied(options['--reasoning'])
-        snapshot = attach(client, sid)
+        snapshot = attach(client, sid, **resume_options)
     elif '--reasoning' not in options and reset_reasoning:
         mutate(client, snapshot, 'reasoning', {'effort': None})
         if reasoning_applied:
             reasoning_applied(None)
-        snapshot = attach(client, sid)
+        snapshot = attach(client, sid, **resume_options)
     # Native ordinary-edit policy and native dangerous-command smart review are
     # independent. No client-side reviewer or blanket approval responder is used.
     if snapshot['info'].get('edit_approval_policy') != edit_approval_policy:
         mutate(client, snapshot, 'edit_policy', {'policy': edit_approval_policy})
-        snapshot = attach(client, sid)
+        snapshot = attach(client, sid, **resume_options)
     spec = {'name': 'task_queue', 'command': server['command'], 'args': server['args'],
             'env': [{'name': key, 'value': value} for key, value in sorted(server['env'].items())]}
     fingerprint = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
@@ -108,9 +115,10 @@ def configure(client, snapshot, *, workdir, model_args, server,
         result = mutate(client, snapshot, 'editor_mcp', {'mcp_servers': [spec]})
         if force_mcp and 'task_queue' not in result.get('mcp_servers', []):
             raise GatewayRefusal('mcp_initialization_unavailable')
-        snapshot = attach(client, sid)
+        snapshot = attach(client, sid, **resume_options)
     else:
-        snapshot = initialization_rpc(client, 'session.resume', session_id=sid, editor={'mcp_servers': [spec]})
+        snapshot = initialization_rpc(client, 'session.resume', session_id=sid,
+                                      editor={'mcp_servers': [spec]}, **resume_options)
     return snapshot
 
 

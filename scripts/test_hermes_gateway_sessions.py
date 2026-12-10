@@ -121,6 +121,24 @@ class TrackedReasoningTests(unittest.TestCase):
         self.configure(['--model', 'fixture', '--provider', 'local', '--reasoning', 'high'])
         self.assertEqual(_mutation_ops(self.client), [])
         self.assertIn('editor', self.client.rpc.call_args.kwargs)
+        self.assertNotIn('omit_messages', self.client.rpc.call_args.kwargs)
+
+    def test_remote_config_refresh_omits_history_including_editor_resume(self):
+        from engine.hermes_gateway import RelayLease
+        self.lease = RelayLease(self.client)
+        self.snapshot = _snapshot(edit_approval_policy=None)
+        self.client.rpc.side_effect = lambda method, **kw: _success(self.snapshot, method, **kw)
+        args = ['--model', 'fixture', '--provider', 'local', '--reasoning', 'high']
+        self.configure(args, snapshot=_snapshot(cwd='/old', edit_approval_policy=None))
+        self.snapshot = _snapshot()
+        self.configure(args)
+        self.configure(args[:4])
+        self.assertEqual(_mutation_ops(self.client), ['workspace', 'model', 'reasoning', 'edit_policy',
+                                                     'editor_mcp', 'reasoning'])
+        resumes = [c.kwargs for c in self.client.rpc.call_args_list if c.args[0] == 'session.resume']
+        self.assertEqual(len(resumes), 8)
+        self.assertTrue(all(p.get('omit_messages') is True and p['session_id'] == 'sid' for p in resumes))
+        self.assertEqual(resumes[-1]['editor']['mcp_servers'][0]['name'], 'task_queue')
 
     def test_failed_switch_retries_and_notifies_user_once_per_target(self):
         conn = db.get_connection()

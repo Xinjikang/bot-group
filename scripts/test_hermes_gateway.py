@@ -391,6 +391,29 @@ class GatewayTests(unittest.TestCase):
         new.assert_not_called()
         self.assertEqual(self.conn.execute('SELECT session_id FROM session_bindings').fetchone()[0], 'one')
 
+    def test_remote_binding_omits_history_for_title_and_persisted_id(self):
+        client = Mock()
+        lease = gateway.RelayLease(client)
+        snapshot = {'session_id': 'one', 'info': {'source': 'acp'}, 'messages_omitted': True}
+        client.rpc.side_effect = [{'sessions': [{'session_id': 'one'}]}, snapshot, snapshot]
+        for _ in range(2):
+            self.assertEqual(gateway._binding(self.conn, lease, {'id': 123}, 'alpha', 'default',
+                                              'work', None, self.session, '/isolated/work', []), snapshot)
+        self.assertEqual(client.rpc.call_args_list, [call('session.list', title=self.session),
+                         call('session.resume', session_id='one', omit_messages=True),
+                         call('session.resume', session_id='one', omit_messages=True)])
+
+    def test_remote_stop_reads_messages_to_locate_rewind_target(self):
+        ledger.cancel(self.conn, self.eid)
+        row = self.terminal()
+        client = Mock()
+        client.rpc.return_value = {'messages': [{'role': 'user', 'row_id': 7, 'timestamp': self.start}],
+                                   'session_id': 'sid', 'revision': 4, 'execution_generation': 2}
+        with patch.object(gateway.sessions, 'mutate') as mutate:
+            gateway._finish(self.conn, row, gateway.RelayLease(client))
+        client.rpc.assert_called_once_with('session.resume', session_id='sid')
+        self.assertEqual(mutate.call_args.args[2:], ('rewind', {'target_message_id': 7}))
+
     def test_missing_title_creates_and_binds_native_session(self):
         remote = Mock(endpoint={'profile_id': 'fixture-profile'})
         remote.rpc.return_value = {'sessions': []}
@@ -704,6 +727,7 @@ class GatewayTests(unittest.TestCase):
                 client = GatewayClient.__new__(GatewayClient)
                 client._condition = threading.Condition()
                 client._pending = {}
+                client.history_stats = None
                 client._sequence = 0
                 client._closed = False
                 client._socket = Mock()

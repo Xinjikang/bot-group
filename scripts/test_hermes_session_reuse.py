@@ -209,9 +209,11 @@ class SessionReuseTests(unittest.TestCase):
             connect.side_effect = gateway.RelayOffline('disconnected during lease acquisition')
             grants.maintain()
             configure.assert_not_called()
-            connect.side_effect = None
+            connect.side_effect = lambda *a, **kw: (gateway.RelayLease(self.remote), '', [])
             grants.maintain()
             configure.assert_called_once()
+            self.remote.rpc.assert_called_once_with('session.resume', session_id='sid', omit_messages=True)
+            self.remote.rpc.reset_mock()
             relay.mark_offline(self.conn, 'default')
             self.conn.execute('UPDATE hermes_session_grants SET revoked=1')
             self.conn.commit()
@@ -222,6 +224,8 @@ class SessionReuseTests(unittest.TestCase):
             relay.mark_online(self.conn, 'default', code_version='', mcp_fingerprint='', generation=1)
             grants.maintain()
             self.assertEqual(self.conn.execute('SELECT detached FROM hermes_session_grants').fetchone()[0], 1)
+            self.remote.rpc.assert_any_call('session.resume', session_id='sid', omit_messages=True)
+            self.remote.rpc.assert_called_with('session.detach', session_id='sid', subscription_id='sub')
 
     def test_mcp_stable_context_drives_message_and_task_calls(self):
         import importlib.util

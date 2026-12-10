@@ -9,6 +9,7 @@ import threading
 from fastapi import HTTPException
 
 from . import auth, db
+from .hermes_gateway_sessions import state_resume_options
 
 _LOCKS = [threading.RLock() for _ in range(64)]
 LOG = logging.getLogger(__name__)
@@ -212,7 +213,7 @@ def detach(conn, row):
     try:
         client, _, _ = hermes_gateway.connection(row['profile'], home=row['home'],
                                                 command=json.loads(row['command']), read_only=True)
-        snapshot = client.rpc('session.resume', session_id=row['session_id'])
+        snapshot = client.rpc('session.resume', session_id=row['session_id'], **state_resume_options(client))
         client.rpc('session.detach', session_id=row['session_id'], subscription_id=snapshot['subscription_id'])
         conn.execute('UPDATE hermes_session_grants SET detached=1 WHERE ' + WHERE, key(row))
         conn.commit()
@@ -274,7 +275,7 @@ def maintain():
                     client, _, _ = hermes_gateway.connection(row['profile'], home=row['home'],
                                                             command=json.loads(row['command']), read_only=True)
                     phase = 'resume'
-                    snapshot = client.rpc('session.resume', session_id=row['session_id'])
+                    snapshot = client.rpc('session.resume', session_id=row['session_id'], **state_resume_options(client))
                     phase = 'configure'
                     configure(conn, row, client, snapshot, refresh_model=False)
             except hermes_gateway.RelayOffline:
