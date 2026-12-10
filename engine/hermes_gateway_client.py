@@ -26,10 +26,16 @@ class GatewayTransportError(RuntimeError):
 
 
 class GatewayRefusal(RuntimeError):
-    def __init__(self, reason, code=None, *, compacted_target=False):
+    def __init__(self, reason, code=None, *, compacted_target=False, field=None, detail=None):
         super().__init__(reason)
         self.reason, self.code = reason, code
         self.compacted_target = compacted_target
+        self.field = field if isinstance(field, str) and re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}', field) else None
+        # Diagnostic context stays out of exception text and public errors.
+        self.diagnostic_detail = None
+        if isinstance(detail, str):
+            line = ''.join(c if c.isprintable() else ' ' for c in detail[:320])
+            self.diagnostic_detail = ' '.join(line.split())[:160]
 
 
 class GatewayUnavailable(GatewayTransportError):
@@ -315,6 +321,7 @@ class GatewayClient:
                 raise GatewayTransportError('Hermes gateway protocol mismatch')
         self._condition = threading.Condition()
         self._pending = {}
+        self.history_stats = None
         self._sequence = 0
         self._closed = False
         self._read_error = None
@@ -333,6 +340,8 @@ class GatewayClient:
                 with self._condition:
                     rid = frame.get('id')
                     if rid in self._pending:
+                        if self.history_stats is not None:
+                            self.history_stats['rx'] += len(raw.encode('utf-8') if isinstance(raw, str) else raw)
                         self._pending[rid] = frame
                         self._condition.notify_all()
                     elif self._on_event is not None:
@@ -374,7 +383,11 @@ class GatewayClient:
             rid = self._sequence
             self._pending[rid] = None
             try:
-                self._socket.send(json.dumps({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params}))
+                request = json.dumps({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params})
+                self._socket.send(request)
+                if self.history_stats is not None:
+                    self.history_stats['calls'] += 1
+                    self.history_stats['tx'] += len(request)  # json.dumps defaults to ASCII.
                 if not self._condition.wait_for(lambda: self._closed or self._pending[rid] is not None, timeout):
                     self._rpc_failure(method, rid, started, 'timeout')
                     raise GatewayTransportError('Hermes RPC timed out; reconcile its receipt')
@@ -384,13 +397,14 @@ class GatewayClient:
                     raise GatewayTransportError(self._read_error or 'Hermes RPC outcome unknown; reconcile its receipt')
                 if 'error' in frame:
                     error = frame['error']
-                    data = error.get('data') or {}
+                    data = error.get('data') if isinstance(error.get('data'), dict) else {}
                     reason = data.get('reason') or error.get('message')
                     safe = reason if isinstance(reason, str) and re.fullmatch(r'[a-zA-Z0-9_]{1,80}', reason) else 'request_failed'
                     compacted = (safe == 'invalid_params' and data.get('field') == 'target_message_id'
                                  and isinstance(data.get('detail'), str)
                                  and data['detail'].startswith('compacted:'))
-                    raise GatewayRefusal(safe, error.get('code'), compacted_target=compacted)
+                    raise GatewayRefusal(safe, error.get('code'), compacted_target=compacted,
+                                         field=data.get('field'), detail=data.get('detail'))
                 return frame['result']
             except (OSError, ConnectionClosed) as exc:
                 self._rpc_failure(method, rid, started, type(exc).__name__)

@@ -2210,6 +2210,8 @@ def get_reasoning(profile: str, session: str, wake_started_at: float, after_id: 
             return JSONResponse({'retry_after_ms': 10000}, status_code=202)
         result = remote_reasoning.read(profile, remote['generation'], run['runtime_session_id'] if run else None,
                                        session, after_id, wake_started_at, wake_ended_at, ended_at)
+        if 'history_error' in result:
+            raise HTTPException(502, detail=result['history_error'])
         if 'retry_after_ms' in result:
             return JSONResponse(result, status_code=202)
     elif run and run['runtime_session_id']:

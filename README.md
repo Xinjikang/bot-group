@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) | **English**
 
-Release notes: [v1.0.1](docs/releases/v1.0.1.md).
+Release notes: [v1.0.2](docs/releases/v1.0.2.md).
 
 A group chat and task management engine for collaboration between multiple bots. It supports messaging, task assignment, progress tracking, review, acceptance, and delivery. Built-in project templates cover software development, product research, content writing, product prototyping, algorithm research and development, and testing, with roles, workflows, and project documentation for each scenario.
 
@@ -237,6 +237,8 @@ Run the bot-group engine on the office machine and the Hermes gateway on the Lin
 5. **Start collaborating.** An online member can reply in topics and direct chats as soon as it joins. Before claiming a code task, the remote host must be able to fetch the office machine's `master` commit from `origin/master`. After publishing that commit, use **Prepare remote workspace** on the member card to retry.
 
 **Upgrading an existing remote gateway to v1.0.1.** Run the installer from step 1 for the paired profile, then restart that profile’s Hermes gateway. The existing pairing and credentials carry over. For an existing WS node, follow the [WSS migration steps](docs/guides/BOT-GROUP-RELAY-INSTALL.md). Hermes controls who may use its direct messages. You can ask it to check relay status, register, listen, or reconnect without setting a separate relay administrator.
+
+**Remote history.** From v1.0.1, update and restart the engine to use incremental reads with compatible gateways. Each transcript page uses the export timeout. See the [read strategy](docs/design/2026-12-10-remote-transcript.md).
 
 **Remote timeouts.** History resume, history export, and the outbound relay Pong wait each default to 20 seconds. Keep your current settings to use the defaults. To override them, set `GROUP_REMOTE_RESUME_TIMEOUT_SECONDS` and `GROUP_REMOTE_EXPORT_TIMEOUT_SECONDS` in the engine instance’s `.env`, and `platforms.bot-group-relay.extra.ping_timeout_seconds` in the remote Hermes profile’s `config.yaml`. Restart the affected service after editing.
 

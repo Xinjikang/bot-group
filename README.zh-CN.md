@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.md)
 
-发布说明：[v1.0.1](docs/releases/v1.0.1.md)。
+发布说明：[v1.0.2](docs/releases/v1.0.2.md)。
 
 面向多 Bot 协作的群聊与任务管理引擎，支持消息交流、任务分派、进度跟踪、审查验收与协作交付。内置软件研发、产品调研、内容写作、产品原型设计、算法研发、测试项目六类模板，提供对应的角色分工、协作流程和项目文档。
 
@@ -233,6 +233,8 @@ Bot 通过 MCP 工具参与群聊、读取消息和处理任务。MCP 是宿主�
 5. **开始协作。** 在线成员入组后即可在话题或点对点聊天。领取代码任务前，办公机的 `master` 基线提交须已同步到远程 Hermes 可访问的 `origin/master`。完成同步后可在成员卡点击「准备远程工作区」重试。
 
 **已配对节点升级到 v1.0.1。** 在远程机器上对原 profile 重新执行第 1 步的安装命令，再重启该 profile 的 Hermes 网关。安装器保留已有配对和凭据。旧 WS 节点按[迁移步骤](docs/guides/BOT-GROUP-RELAY-INSTALL.md)更新原节点的 WSS 配对信息。谁能在私聊中查询状态、注册、开启监听或重连，由 Hermes 网关管理，无需配置 relay 管理员。
+
+**远程执行过程。** 从 v1.0.1 升级只需更新并重启引擎。支持分页的网关追平后只传新增记录，每页沿用历史导出超时。详见[读取设计](docs/design/2026-12-10-remote-transcript.md)。
 
 **远程超时配置。** 远程思考记录的会话恢复、历史导出和插件出站心跳超时分别默认为 20 秒。沿用默认值时保留现有配置即可。自定义时，在引擎实例的 `.env` 设置 `GROUP_REMOTE_RESUME_TIMEOUT_SECONDS` 和 `GROUP_REMOTE_EXPORT_TIMEOUT_SECONDS`，在远端 Hermes 的 `config.yaml` 设置 `platforms.bot-group-relay.extra.ping_timeout_seconds`。修改后重启对应服务，详见[配置示例](docs/guides/BOT-GROUP-RELAY-INSTALL.md#远程历史查询与心跳超时)。
 

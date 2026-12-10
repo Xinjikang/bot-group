@@ -78,7 +78,9 @@ MCP 初始化失败恢复使用现有终态结果与 `session.mutate editor_mcp`
 
 设计依据见 [Hermes 授权卡片](../design/2026-10-29-hermes-approvals.md)。验证入口见测试索引中的“网页 Hermes 授权”；原生验证使用隔离队列和真实 RPC handler，传输 ticket 为合成夹具，模型与实际命令执行另行验证。
 
-旧 CLI 会话通过官方 `session.export` 和 `session.mutate import` 建立确定 ID 的 ACP 副本，原会话完整保留，映射记录在 `hermes_session_migrations`。活动会话先等待终态。`/new` 使用 `session.create`，绑定 generation 按现有流程递增。恢复、标题查找和思考记录分别使用 `session.resume`、`session.list`、`session.export`。压缩后的逻辑会话由 Hermes 解析。
+旧 CLI 会话通过官方 `session.export` 和 `session.mutate import` 建立确定 ID 的 ACP 副本，原会话完整保留，映射记录在 `hermes_session_migrations`。活动会话先等待终态。`/new` 使用 `session.create`，绑定 generation 按现有流程递增。本地恢复、标题查找和思考记录分别使用 `session.resume`、`session.list`、`session.export`。压缩后的逻辑会话由 Hermes 解析。
+
+远程执行过程由 `engine/remote_reasoning.py` 直接分页调用 `session.transcript`，接口缺失时使用 `session.resume(omit_messages=true)` 和 `session.export`。窗口、兼容与日志字段见[增量读取设计](../design/2026-12-10-remote-transcript.md)。
 
 思考记录导出使用独立只读连接，响应上限为 64 MiB；控制连接继续使用 8 MiB 上限。超限导出明确返回读取错误，其连接关闭与业务提交、回执查询连接隔离；历史内容、思考窗口和原生会话保持原有语义。
 
