@@ -10,6 +10,7 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from websockets.exceptions import ConnectionClosedError
@@ -159,6 +160,26 @@ class PluginWindowTests(unittest.TestCase):
             clock.monotonic.side_effect = lambda: sum(self.delays)
             self.client._run()
         return dial.call_count, " ".join(logs.output)
+
+    def test_outbound_ping_timeout(self):
+        key = "BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS"
+        for value, expected in [("", 20), ("32.5", 32.5), ("0", 20), ("-1", 20),
+                                ("nan", 20), ("1e100", 20), ("bad", 20)]:
+            with self.subTest(value=value), patch.dict(os.environ, {key: value}):
+                cfg = plugin_tests.make_cfg(self.cfg.engine_url)
+                self.assertEqual(cfg.ping_timeout, expected)
+        with patch.dict(os.environ, {key: "35", "BOT_GROUP_RELAY_INVITE": "", "BOT_GROUP_RELAY_FINGERPRINT": ""}):
+            cfg = self.plugin.config.load(SimpleNamespace(extra={
+                "member": self.cfg.member, "engine_url": self.cfg.engine_url,
+                "credential": self.cfg.credential, "ping_timeout_seconds": 27,
+            }))
+        client = self.plugin.relay.RelayClient(cfg)
+        with patch("websockets.sync.client.connect") as connect, \
+                patch.object(client, "_handshake", side_effect=lambda *_: client._stop.set()):
+            client._run()
+        connect.assert_called_once()
+        self.assertEqual(connect.call_args.kwargs["ping_timeout"], 27)
+        self.assertEqual(connect.call_args.kwargs["ping_interval"], 20)
 
     def test_timeout_stop_survives_restart_and_dm_rearms_once(self):
         attempts, logs = self.run_window(TimeoutError())

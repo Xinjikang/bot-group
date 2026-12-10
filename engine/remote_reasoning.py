@@ -6,7 +6,7 @@ import math
 import threading
 import time
 
-from . import hermes_gateway, reasoning
+from . import config, hermes_gateway, reasoning
 
 logger = logging.getLogger(__name__)
 _MAX_ACTIVE = 2
@@ -23,13 +23,15 @@ def _fetch(profile, session_id, title):
         client, _, _ = hermes_gateway.connection(profile, read_only=True, history=True)
         with client:
             if session_id:
-                target = client.rpc("session.resume", session_id=session_id, timeout=5)["session_id"]
+                target = client.rpc("session.resume", session_id=session_id,
+                                    timeout=config.remote_resume_timeout())["session_id"]
             else:
                 matches = client.rpc("session.list", title=title, timeout=5)["sessions"]
                 target = matches[0]["session_id"] if matches else None
             rows = []
             if target:
-                exported = client.rpc("session.export", session_id=target, format="json", timeout=10)
+                exported = client.rpc("session.export", session_id=target, format="json",
+                                      timeout=config.remote_export_timeout())
                 rows = json.loads(exported["content"])["messages"]
         return time.monotonic() + _SUCCESS_TTL, started, rows
     except Exception as exc:

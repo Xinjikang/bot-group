@@ -2,15 +2,18 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+import os
+from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from engine import api, db, hermes_gateway, relay, remote_reasoning
+from engine import api, config, db, hermes_gateway, relay, remote_reasoning
 from scripts.unified_test_support import isolated_database
 
 
@@ -37,6 +40,35 @@ class RemotePollingTests(unittest.TestCase):
     def poll(self, start, cursor=0, **bounds):
         return self.http.get("/reasoning", params={"profile": "remote-a", "session": "work",
                              "wake_started_at": start, "after_id": cursor, **bounds})
+
+    def test_history_timeout_settings_reach_each_rpc(self):
+        resume = "GROUP_REMOTE_RESUME_TIMEOUT_SECONDS"
+        export = "GROUP_REMOTE_EXPORT_TIMEOUT_SECONDS"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(config, "data_dir", return_value=root))
+        self.enterContext(patch.object(config, "_dotenv_cache", {}))
+        self.enterContext(patch.dict(os.environ, {resume: "", export: ""}))
+
+        def check(resume_seconds, export_seconds):
+            self.client.rpc.reset_mock()
+            self.client.rpc.side_effect = [{"session_id": "continued"}, {"content": '{"messages":[]}'}]
+            self.assertEqual(remote_reasoning._fetch("remote-a", "base", "work")[2], [])
+            self.assertEqual(self.client.rpc.call_args_list, [
+                call("session.resume", session_id="base", timeout=resume_seconds),
+                call("session.export", session_id="continued", format="json", timeout=export_seconds),
+            ])
+
+        check(20, 20)
+        (root / ".env").write_text(f"{resume}=12.5\n{export}=35\n", encoding="utf-8")
+        config._dotenv_cache.clear()
+        check(12.5, 35)
+        os.environ[resume] = "23"
+        check(23, 35)
+        os.environ[export] = "0"
+        check(23, 20)
+        os.environ[resume] = "invalid"
+        os.environ[export] = "inf"
+        check(20, 20)
 
     def test_blocked_gateway_keeps_local_routes_available_and_shares_windows(self):
         entered, release = threading.Event(), threading.Event()

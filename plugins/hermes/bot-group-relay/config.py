@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -38,6 +38,14 @@ def plugin_version() -> str:
     return PACKAGE_VERSION
 
 
+def ping_timeout_seconds(config=None) -> float:
+    extra = getattr(config, "extra", {}) or {}
+    value = extra.get("ping_timeout_seconds")
+    if value is None or not str(value).strip():
+        value = _env("BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS")
+    return relay_retry.timeout_seconds(value, 20)
+
+
 @dataclass(frozen=True)
 class RelayConfig:
     engine_url: str          # HTTPS origin, or a legacy address awaiting renewal.
@@ -47,6 +55,7 @@ class RelayConfig:
     home: str                # 本机 gateway 控制 home（取票目标）
     invite: str = ""         # req#175 一次性邀请（云端连本机首次接入；兑换后换持久凭据）
     fingerprint: str = ""
+    ping_timeout: float = field(default_factory=ping_timeout_seconds)
 
 
 def _env(name: str) -> str:
@@ -99,14 +108,15 @@ def load(config=None) -> RelayConfig | None:
             credential = saved_key or credential
     if not engine_url or not member or not (credential or invite):
         if not invite and pairing.listener_selected(member):
-            return RelayConfig("", member, "", mcp_python, home)
+            return RelayConfig("", member, "", mcp_python, home, ping_timeout=ping_timeout_seconds(config))
         return None
     parsed = urlsplit(engine_url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path not in ("", "/"):
         return None
     return RelayConfig(engine_url=engine_url.rstrip("/"), member=member,
                        credential=credential, invite=invite, mcp_python=mcp_python,
-                       home=home, fingerprint=extra.get('fingerprint') or _env('BOT_GROUP_RELAY_FINGERPRINT'))
+                       home=home, fingerprint=extra.get('fingerprint') or _env('BOT_GROUP_RELAY_FINGERPRINT'),
+                       ping_timeout=ping_timeout_seconds(config))
 
 
 def peer_configs(config=None, *, reserve=False):
@@ -120,7 +130,7 @@ def peer_configs(config=None, *, reserve=False):
             url, key = pairing.saved_register(member)
             if (url and key) or pairing.listener_selected(member):
                 result[peer] = RelayConfig(url, member, key, platform_mcp_python(config),
-                                           extra.get("home") or host_home())
+                                           extra.get("home") or host_home(), ping_timeout=ping_timeout_seconds(config))
     if primary:
         upgraded = any(pairing.upgrades_url(primary.engine_url, cfg.engine_url) for cfg in result.values())
         if upgraded:

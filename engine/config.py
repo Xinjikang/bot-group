@@ -127,6 +127,16 @@ def port(cli=None) -> int:
         return DEFAULT_PORT
 
 
+def remote_resume_timeout() -> float:
+    from .relay_retry import timeout_seconds
+    return timeout_seconds(_pick(None, ("GROUP_REMOTE_RESUME_TIMEOUT_SECONDS",), None), 20)
+
+
+def remote_export_timeout() -> float:
+    from .relay_retry import timeout_seconds
+    return timeout_seconds(_pick(None, ("GROUP_REMOTE_EXPORT_TIMEOUT_SECONDS",), None), 20)
+
+
 def _dotenv_data_dir() -> Path | None:
     """Resolve the root configuration's directory selector relative to the installation."""
     values = _parse_dotenv(program_root() / '.env')

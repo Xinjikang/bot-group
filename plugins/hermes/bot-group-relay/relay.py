@@ -227,7 +227,7 @@ class RelayClient:
             stage = "tcp"
             self._refusal = None
             try:
-                with self._connect(ping_interval=20, ping_timeout=5,
+                with self._connect(ping_interval=20, ping_timeout=self.cfg.ping_timeout,
                                      max_size=16 * 1024 * 1024) as (ws, pin):
                     stage = "auth"
                     handshake = self._handshake(ws, pin)

@@ -1,12 +1,22 @@
 """Outbound relay retry policy shared by the engine and the installed gateway."""
 from collections import Counter
 import ssl
+import threading
 import time
 
 from . import relay_protocol
 
 
 DELAYS = (1, 2, 4, 8, 16) + (30,) * 19
+
+
+def timeout_seconds(value, default):
+    """Both RPC and WebSocket waits must fit the platform's thread timeout."""
+    try:
+        seconds = float(str(value))
+    except ValueError:
+        return default
+    return seconds if 0 < seconds <= threading.TIMEOUT_MAX else default
 
 
 def rejection(exc):
