@@ -136,7 +136,7 @@ def bot_group_register(args: dict, **kwargs) -> str:
     from . import relay as relay_mod
     cfg = relay_config.RelayConfig(
         engine_url=engine_url, member=member, credential=credential,
-        invite=invite, mcp_python="",
+        invite=invite, mcp_python="", ping_timeout=relay_config.ping_timeout_seconds(),
         home=relay_config.host_home(), fingerprint=args.get('fingerprint') or os.environ.get('BOT_GROUP_RELAY_FINGERPRINT', ''))
     from . import pairing
     peer = pairing.select_peer(member, engine_url=engine_url)

@@ -162,17 +162,21 @@ class PluginWindowTests(unittest.TestCase):
         return dial.call_count, " ".join(logs.output)
 
     def test_outbound_ping_timeout(self):
-        key = "BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS"
-        for value, expected in [("", 20), ("32.5", 32.5), ("0", 20), ("-1", 20),
+        self.enterContext(patch.dict(os.environ, {"BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS": "35",
+                                                  "BOT_GROUP_RELAY_INVITE": "", "BOT_GROUP_RELAY_FINGERPRINT": ""}))
+        platform = SimpleNamespace(extra={"member": self.cfg.member, "engine_url": self.cfg.engine_url,
+                                          "credential": self.cfg.credential})
+        self.assertEqual(self.plugin.config.load(platform).ping_timeout, 20)
+        for value, expected in [("", 20), ("32.5", 32.5), (0, 20), (-1, 20), (True, 20),
                                 ("nan", 20), ("1e100", 20), ("bad", 20)]:
-            with self.subTest(value=value), patch.dict(os.environ, {key: value}):
-                cfg = plugin_tests.make_cfg(self.cfg.engine_url)
-                self.assertEqual(cfg.ping_timeout, expected)
-        with patch.dict(os.environ, {key: "35", "BOT_GROUP_RELAY_INVITE": "", "BOT_GROUP_RELAY_FINGERPRINT": ""}):
-            cfg = self.plugin.config.load(SimpleNamespace(extra={
-                "member": self.cfg.member, "engine_url": self.cfg.engine_url,
-                "credential": self.cfg.credential, "ping_timeout_seconds": 27,
-            }))
+            with self.subTest(value=value):
+                platform.extra["ping_timeout_seconds"] = value
+                self.assertEqual(self.plugin.config.load(platform).ping_timeout, expected)
+        platform.extra["ping_timeout_seconds"] = 27
+        cfg = self.plugin.config.load(platform)
+        with patch.object(self.plugin.pairing, "peer_ids", return_value=["paired"]), \
+                patch.object(self.plugin.pairing, "saved_register", return_value=("https://paired.invalid", "key")):
+            self.assertEqual(self.plugin.config.peer_configs(platform)["paired"].ping_timeout, 27)
         client = self.plugin.relay.RelayClient(cfg)
         with patch("websockets.sync.client.connect") as connect, \
                 patch.object(client, "_handshake", side_effect=lambda *_: client._stop.set()):
@@ -180,6 +184,24 @@ class PluginWindowTests(unittest.TestCase):
         connect.assert_called_once()
         self.assertEqual(connect.call_args.kwargs["ping_timeout"], 27)
         self.assertEqual(connect.call_args.kwargs["ping_interval"], 20)
+
+    def test_registration_uses_saved_platform_timeout(self):
+        home = self.plugin.pairing._state_path().parent
+        saved = Mock(return_value={"bot-group-relay": {"extra": {"ping_timeout_seconds": 31}}})
+        self.enterContext(patch.dict(sys.modules, {"gateway.config_loader": SimpleNamespace(platform_blocks=saved)}))
+        self.enterContext(patch.object(self.plugin.config, "host_home", return_value=str(home)))
+        self.enterContext(patch.dict(os.environ, {"BOT_GROUP_RELAY_INVITE": ""}))
+        args = dict(engine_url=self.cfg.engine_url, member=self.cfg.member, credential=self.cfg.credential)
+        with patch.object(self.plugin.cli, "_require_authorized"), \
+                patch.object(self.plugin.cli, "_run_foreground", return_value=0), \
+                patch.object(self.plugin.relay, "RelayClient") as client:
+            self.assertEqual(self.plugin.cli.dispatch(SimpleNamespace(command="register", invite="", **args)), 0)
+            self.assertEqual(client.call_args.args[0].ping_timeout, 31)
+        with patch.object(self.plugin.relay.RelayClient, "confirm_credential"), \
+                patch.object(self.plugin.relay, "gateway_client") as activate:
+            self.plugin.tools.bot_group_register(args)
+            self.assertEqual(activate.call_args.args[0].ping_timeout, 31)
+        saved.assert_called_with(home)
 
     def test_timeout_stop_survives_restart_and_dm_rearms_once(self):
         attempts, logs = self.run_window(TimeoutError())

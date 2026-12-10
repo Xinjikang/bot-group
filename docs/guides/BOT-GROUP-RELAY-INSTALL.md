@@ -87,7 +87,6 @@ Hermes 网关管理私聊准入。插件在私聊中提供查询状态、注册�
 | `BOT_GROUP_RELAY_INVITE` | 首次由云端连本机时使用的一次性邀请，与引擎地址一同配置后即可启动配对 |
 | `BOT_GROUP_RELAY_MEMBER` | 引擎节点注册的成员名（通常即 profile 名） |
 | `BOT_GROUP_RELAY_CREDENTIAL` | 节点连接凭据（引擎注册时下发，只存本机） |
-| `BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS` | 插件主动连接办公机时等待 WebSocket Pong 的秒数，默认 20。平台配置 `extra.ping_timeout_seconds` 优先于网关进程环境变量。 |
 | `BOT_GROUP_MCP_PYTHON` | 可选：随包 MCP 解释器绝对路径（默认自动探测 `插件目录/venv/bin/python`） |
 
 配置后重启 gateway 生效。插件目录为 `$HERMES_HOME/plugins/bot-group-relay/`，
@@ -147,7 +146,9 @@ bot-group-relay/
 
 ### 远程历史查询与心跳超时
 
-在办公机引擎的实例 `.env` 中可以分别设置两次请求的超时。引擎进程环境变量优先于 `.env`，修改后重启引擎。
+从 v1.0.1 起，远程思考记录的两次请求和插件出站心跳分别默认等待 20 秒。使用默认值时，升级后保留原配置即可。需要调整时，按以下步骤分别设置。
+
+**办公机引擎**　编辑引擎实例的 `.env`，也可以使用优先级更高的引擎进程环境变量。修改后重启引擎。
 
 ```dotenv
 GROUP_REMOTE_RESUME_TIMEOUT_SECONDS=20
@@ -156,7 +157,16 @@ GROUP_REMOTE_EXPORT_TIMEOUT_SECONDS=20
 
 第一项控制远程思考记录查询中 `session.resume` 的等待时间，第二项控制 `session.export`。两次请求各自计时，每次等待完整响应，收到分块时继续沿用该次请求的截止时间。按标题查询的 `session.list` 仍为 5 秒。
 
-远端插件的 `BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS` 在 Hermes 网关进程中设置，修改后重启该网关。出站 WSS 每 20 秒发送一次 Ping，等待 Pong 的时长单独配置。插件连接本机 Hermes 的回环 WebSocket 仍使用 5 秒心跳超时。
+**远端 Relay 插件**　在目标 Hermes profile 下运行 `hermes config path` 确认 `config.yaml` 路径。将下列字段合并到已有平台配置中，保留同级的其他配置和原有配对。修改后重启该 profile 的 Hermes 网关。使用前台注册命令维护连接时，重新启动该命令。
+
+```yaml
+platforms:
+  bot-group-relay:
+    extra:
+      ping_timeout_seconds: 20
+```
+
+插件从上述平台配置读取超时。该值适用于此 profile 主动连接各办公机引擎的 WSS，控制发送 Ping 后等待 Pong 的时间。Ping 间隔仍为 20 秒，插件连接本机 Hermes 的回环 WebSocket 心跳超时仍为 5 秒。连接凭据继续由原有配对机制管理。
 
 三项超时均以秒为单位，接受正数和小数。各项默认值均为 20。未设置、非正数、非数字、非有限值或超过平台线程等待上限时，该项使用默认值。
 

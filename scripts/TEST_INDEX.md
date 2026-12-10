@@ -1,6 +1,6 @@
 # 测试脚本索引
 
-远程历史查询与出站心跳超时使用项目 Python 运行 `python -X utf8 -B -m scripts.run_isolated_tests --report <项目主目录下忽略的绝对报告目录> scripts.test_remote_reasoning scripts.test_config scripts.test_relay_retry.PluginWindowTests scripts.test_relay_plugin.GatewayInvitationConfigTests scripts.test_relay_plugin.VersionTests.test_release_archive_hello_version_matches_engine_version`。使用临时实例、模拟网关与随机回环端口，覆盖 `GROUP_REMOTE_RESUME_TIMEOUT_SECONDS`、`GROUP_REMOTE_EXPORT_TIMEOUT_SECONDS`、`BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS` 的默认值、覆盖优先级、无效值回退和实际调用传参，以及超时退避、重连和插件归档握手。运行环境需具备项目依赖和可写的报告目录。
+远程历史查询与出站心跳超时使用项目 Python 运行 `python -X utf8 -B -m scripts.run_isolated_tests --report <项目主目录下忽略的绝对报告目录> scripts.test_remote_reasoning scripts.test_config scripts.test_relay_retry.PluginWindowTests scripts.test_relay_plugin.GatewayInvitationConfigTests scripts.test_relay_plugin.VersionTests.test_release_archive_hello_version_matches_engine_version`。使用临时实例、模拟网关与随机回环端口，覆盖 `GROUP_REMOTE_RESUME_TIMEOUT_SECONDS`、`GROUP_REMOTE_EXPORT_TIMEOUT_SECONDS`、Hermes `config.yaml` 中 `platforms.bot-group-relay.extra.ping_timeout_seconds` 的默认值、无效值回退和实际调用传参，核对插件忽略旧超时环境变量、已配对节点与命令行及私聊注册使用平台配置，以及超时退避、重连和插件归档握手。运行环境需具备项目依赖和可写的报告目录。
 
 Windows Codex 代理、宿主 default 的目录映射和工作区修复后的续投使用项目 Python 执行 `-X utf8 -B -m unittest scripts.test_native_runtime scripts.test_project_workspaces scripts.test_workspace_resources scripts.test_codex_project_access scripts.test_message_stale_failure`。临时目录须位于 Git 仓库外。用例使用临时仓库、SQLite、Codex home 和模拟代理。用 `scripts/test_workspace_save_browser.py` 验证切换模式后显示成员页。
 

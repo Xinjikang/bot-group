@@ -1,13 +1,13 @@
 """bot-group relay 插件配置解析。
 
-配置来源（优先级）：config.extra 显式字段 > 进程环境 > 插件目录 .env。
+出站心跳超时读取 Hermes 平台配置。连接地址与凭据沿用各自的配置来源。
 凭据（连接凭据）只用于出站 WSS 握手，不落日志。
 """
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,6 +20,7 @@ else:
 PLUGIN_ROOT = Path(__file__).resolve().parent
 PACKAGE_VERSION = "1.0.0"  # 源码开发模式兜底；发布包以 VERSION 文件为准（单一事实源）
 RELAY_PROTOCOL_VERSION = relay_protocol.CURRENT
+DEFAULT_PING_TIMEOUT = 20
 
 
 def plugin_version() -> str:
@@ -39,11 +40,17 @@ def plugin_version() -> str:
 
 
 def ping_timeout_seconds(config=None) -> float:
-    extra = getattr(config, "extra", {}) or {}
-    value = extra.get("ping_timeout_seconds")
-    if value is None or not str(value).strip():
-        value = _env("BOT_GROUP_RELAY_PING_TIMEOUT_SECONDS")
-    return relay_retry.timeout_seconds(value, 20)
+    """CLI and direct-message registration run outside the platform adapter."""
+    if config is None:
+        try:
+            from gateway.config_loader import platform_blocks
+        except ImportError:
+            return DEFAULT_PING_TIMEOUT
+        block = platform_blocks(Path(host_home())).get("bot-group-relay", {})
+        extra = block.get("extra") or {}
+    else:
+        extra = getattr(config, "extra", {}) or {}
+    return relay_retry.timeout_seconds(extra.get("ping_timeout_seconds"), DEFAULT_PING_TIMEOUT)
 
 
 @dataclass(frozen=True)
@@ -55,7 +62,7 @@ class RelayConfig:
     home: str                # 本机 gateway 控制 home（取票目标）
     invite: str = ""         # req#175 一次性邀请（云端连本机首次接入；兑换后换持久凭据）
     fingerprint: str = ""
-    ping_timeout: float = field(default_factory=ping_timeout_seconds)
+    ping_timeout: float = DEFAULT_PING_TIMEOUT
 
 
 def _env(name: str) -> str:

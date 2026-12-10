@@ -182,7 +182,7 @@ def dispatch(args) -> int:
         from . import relay as relay_mod
         cfg = relay_config.RelayConfig(engine_url=engine_url, member=member,
                                        credential=credential, invite=invite,
-                                       mcp_python="",
+                                       mcp_python="", ping_timeout=relay_config.ping_timeout_seconds(),
                                        home=relay_config.host_home(), fingerprint=getattr(args, 'fingerprint', '') or os.environ.get('BOT_GROUP_RELAY_FINGERPRINT', ''))
         peer = pairing.select_peer(member, engine_url=engine_url)
         client = relay_mod.RelayClient(cfg, follow_saved=False, peer=peer)
