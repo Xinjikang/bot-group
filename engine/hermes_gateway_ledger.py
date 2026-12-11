@@ -1,6 +1,7 @@
 """Durable admission identities, cancellation intent and terminal cleanup outbox."""
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS hermes_executions (
     cancel_deadline REAL,
     reconcile_deadline REAL NOT NULL,
     execution_deadline REAL,
+    uncertain_since REAL,
     outcome TEXT,
     ended_at REAL,
     cleanup_pending INTEGER NOT NULL DEFAULT 0,
@@ -48,6 +50,21 @@ CREATE TABLE IF NOT EXISTS hermes_executions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hermes_execution_active
 ON hermes_executions(session) WHERE state != 'terminal';
+CREATE TABLE IF NOT EXISTS hermes_pending_submissions (
+    execution_id TEXT PRIMARY KEY REFERENCES hermes_executions(execution_id) ON DELETE CASCADE,
+    instance_id TEXT NOT NULL,
+    bot_id INTEGER NOT NULL,
+    binding_generation INTEGER NOT NULL,
+    remote INTEGER NOT NULL,
+    prompt TEXT NOT NULL,
+    retries INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS hermes_submission_discard
+AFTER UPDATE OF admission_id,state,cancel_reason ON hermes_executions
+WHEN NEW.admission_id IS NOT NULL OR NEW.cancel_reason IS NOT NULL OR NEW.state IN ('terminal','manual')
+BEGIN
+    DELETE FROM hermes_pending_submissions WHERE execution_id=NEW.execution_id;
+END;
 CREATE TABLE IF NOT EXISTS hermes_session_migrations (
     profile TEXT NOT NULL, old_session_id TEXT NOT NULL, new_session_id TEXT NOT NULL,
     created_at REAL NOT NULL, PRIMARY KEY(profile, old_session_id)
@@ -64,7 +81,8 @@ def initialize(conn):
 
 def prepare(conn, *, session, project, profile, kind, thread_id, task_id, job_id,
             event_floor, source, python, home, workdir, session_id, profile_id,
-            started_at=None, parent_id=None, round_no=None, prompt_hash=None, relay_message_ids=()):
+            started_at=None, parent_id=None, round_no=None, prompt_hash=None, relay_message_ids=(),
+            outbox=None, injected_ids=()):
     """Commit the write-ahead identity before prompt.submit can reach the wire."""
     start = time.time() if started_at is None else started_at
     eid, submission = uuid.uuid4().hex, uuid.uuid4().hex
@@ -83,6 +101,13 @@ def prepare(conn, *, session, project, profile, kind, thread_id, task_id, job_id
         conn.executemany("UPDATE inbox SET relay_execution_id=? WHERE message_id=? AND profile=? AND status='pending'",
                          ((eid, mid, profile) for mid in relay_message_ids))
     hermes_prompt_state.stage(conn, eid, str(profile_id), str(session_id), prompt_hash)
+    if outbox is not None:
+        conn.execute('INSERT INTO hermes_pending_submissions '
+                     '(execution_id,instance_id,bot_id,binding_generation,remote,prompt) VALUES(?,?,?,?,?,?)',
+                     (eid, *outbox))
+    if injected_ids:
+        from . import relay
+        relay.attach_submission(conn, message_ids=injected_ids, member=profile, submission_id=submission)
     conn.commit()
     return read(conn, eid)
 
@@ -115,26 +140,41 @@ def _cleanup_backoff(retry_count):
     return _CLEANUP_BACKOFF[idx]
 
 
+_DISPATCH_LOCKS = [threading.RLock() for _ in range(64)]
+
+
+def dispatch_lock(execution_id):
+    return _DISPATCH_LOCKS[hash(execution_id) % len(_DISPATCH_LOCKS)]
+
+
 def cancel(conn, execution_id, reason='user', *, now=None):
     """Cancellation retries keep the first intent and absolute deadlines."""
     now = time.time() if now is None else now
-    conn.execute("UPDATE hermes_executions SET cancel_reason=COALESCE(cancel_reason,?), "
-                 "cancel_deadline=COALESCE(cancel_deadline,?), "
-                 "reconcile_deadline=CASE WHEN cancel_deadline IS NULL THEN ? ELSE reconcile_deadline END, "
-                 "state=CASE WHEN state='manual' THEN state ELSE 'cancelling' END "
-                 "WHERE execution_id=? AND state!='terminal'",
-                 (reason, now + 30, now + 150, execution_id))
-    conn.commit()
+    with dispatch_lock(execution_id):
+        conn.execute("UPDATE hermes_executions SET cancel_reason=COALESCE(cancel_reason,?), "
+                     "cancel_deadline=COALESCE(cancel_deadline,?), "
+                     "reconcile_deadline=CASE WHEN cancel_deadline IS NULL THEN ? ELSE reconcile_deadline END, "
+                     "state=CASE WHEN state='manual' THEN state ELSE 'cancelling' END "
+                     "WHERE execution_id=? AND state!='terminal'",
+                     (reason, now + 30, now + 150, execution_id))
+        conn.commit()
     return read(conn, execution_id)
+
+
+# Untimed turns have no execution deadline. Limit a continuous loss of
+# status, never the duration of a healthy turn.
+UNKNOWN_BUDGET = 300
 
 
 def uncertain(conn, execution_id, detail, *, now=None):
     now = time.time() if now is None else now
     conn.execute("UPDATE hermes_executions SET state=CASE "
                  "WHEN (CASE WHEN cancel_reason IS NOT NULL OR admission_id IS NULL "
-                 "THEN reconcile_deadline ELSE execution_deadline END)<=? "
-                 "OR state='manual' THEN 'manual' ELSE 'unknown' END,detail=? "
-                 "WHERE execution_id=? AND state!='terminal'", (now, detail, execution_id))
+                 "THEN reconcile_deadline ELSE COALESCE(execution_deadline, uncertain_since+?) END)<=? "
+                 "OR state='manual' THEN 'manual' ELSE 'unknown' END,"
+                 "uncertain_since=COALESCE(uncertain_since,?),detail=? "
+                 "WHERE execution_id=? AND state!='terminal'",
+                 (UNKNOWN_BUDGET, now, now, detail, execution_id))
     conn.commit()
 
 
@@ -212,12 +252,15 @@ def apply_receipt(conn, execution_id, receipt, *, now=None, completed_processes=
             state = 'running' if status == 'started' else 'submitting' if status == 'queued' else 'unknown'
             deadline = (row['reconcile_deadline'] if row['cancel_reason'] or row['admission_id'] is None
                         else row['execution_deadline'])
+            since = (row['uncertain_since'] or now) if status == 'unknown' else None
+            if since is not None and deadline is None:
+                deadline = since + UNKNOWN_BUDGET
             if row['state'] == 'manual' or (status == 'unknown' or row['cancel_reason']) and deadline and now >= deadline:
                 state = 'manual'
             elif row['cancel_reason']:
                 state = 'cancelling'
             conn.execute('UPDATE hermes_executions SET admission_id=?,generation=?,authority_epoch=?,'
-                         'state=? WHERE execution_id=?', (aid, gen, epoch, state, execution_id))
+                         'state=?,uncertain_since=? WHERE execution_id=?', (aid, gen, epoch, state, since, execution_id))
         # A recovery task input did not carry the old submission's rules or mentions.
         if status in ('queued', 'started', 'terminal') and not recovered_input:
             from . import hermes_prompt_state
@@ -292,17 +335,23 @@ def mark_cleanup_failed(conn, execution_id, cause):
 
 
 def not_submitted(conn, execution_id, detail):
-    """Only for a failure before the first prompt.submit was attempted."""
-    conn.execute("UPDATE hermes_executions SET state='terminal',outcome='not_submitted',"
-                 "ended_at=?,cleanup_pending=1,detail=? WHERE execution_id=? AND admission_id IS NULL",
-                 (time.time(), detail, execution_id))
-    conn.commit()
+    """Only for a proven pre-dispatch failure or a definitive first-request refusal."""
+    with conn:
+        changed = conn.execute("UPDATE hermes_executions SET state='terminal',outcome='not_submitted',"
+                               "ended_at=?,cleanup_pending=1,detail=? WHERE execution_id=? "
+                               "AND admission_id IS NULL AND state!='terminal'",
+                               (time.time(), detail, execution_id)).rowcount
+        if changed and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='relay_offline_mentions'").fetchone():
+            conn.execute("UPDATE relay_offline_mentions SET submission_id=NULL WHERE state='offline_waiting' "
+                         "AND submission_id=(SELECT submission_id FROM hermes_executions WHERE execution_id=?)",
+                         (execution_id,))
     from . import signing_keys
     signing_keys.retire(conn)
 
 
 def reconcile(client, conn, execution_id, *, now=None, retry_manual=False):
-    """Query before cancelling; transport loss never triggers prompt resubmission.
+    """Read the pinned admission before cancellation. Submission recovery runs upstream.
 
     Cancellation RPCs use the smaller of 30 seconds and the remaining cancellation
     budget. Normal receipt polling uses 30 seconds within the execution lifecycle.
@@ -318,7 +367,7 @@ def reconcile(client, conn, execution_id, *, now=None, retry_manual=False):
         uncertain(conn, execution_id, row['detail'] or 'Cancellation confirmation deadline exceeded', now=now)
         return read(conn, execution_id)
     if not row['admission_id']:
-        uncertain(conn, execution_id, 'Submission receipt unavailable; manual reconciliation required', now=now)
+        uncertain(conn, execution_id, 'Submission receipt unavailable', now=now)
         return read(conn, execution_id)
     if retry_manual:
         rpc_timeout = 30.0

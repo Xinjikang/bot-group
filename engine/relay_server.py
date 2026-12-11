@@ -557,6 +557,8 @@ async def relay_ws(websocket: WebSocket) -> None:
         await websocket.send_text(json.dumps(hello_ok, ensure_ascii=False))
         from . import relay_switch
         relay_switch.clear_deferred_return(member)
+        from . import hermes_submission
+        hermes_submission.notify(member)
         logger.info("relay link up member=%s generation=%d", member, generation)
         if switching:
             # manager node2073：link 已注册且 hello_ok 已发（能收发帧），

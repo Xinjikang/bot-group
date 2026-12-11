@@ -561,6 +561,8 @@ def dial_once(member: str, *, initial=None, round_state=None) -> bool:
                 relay_switch.send_return(conn, member, remote_generation, link.send_text, link.protocol_version)
         except ConnectionError:
             pass
+    from . import hermes_submission
+    hermes_submission.notify(member)
     if round_state is not None and round_state.reasons:
         round_state.finish(logger, "relay dial restored", member, "restored")
     else:

@@ -120,6 +120,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     from . import hermes_approvals
     conn.executescript(hermes_approvals.SCHEMA)
     _migrate_add_column(conn, 'hermes_executions', 'signing_generation', 'INTEGER')
+    _migrate_add_column(conn, 'hermes_executions', 'uncertain_since', 'REAL')
     _migrate_hermes_execution_cleanup(conn)
     _migrate_add_column(conn, "inbox", "relay_execution_id", "TEXT")
     _migrate_add_column(conn, "steer_operations", "message_id", "INTEGER REFERENCES messages(id)")

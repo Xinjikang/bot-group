@@ -5,6 +5,8 @@ single-use ticket, which authenticates the official /api/ws endpoint.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+from contextvars import ContextVar
 import hashlib
 import ipaddress
 import json
@@ -19,6 +21,9 @@ import time
 from urllib.parse import urlsplit
 
 _LOG = logging.getLogger(__name__)
+# The lease may wait behind another RPC. Recheck dispatch permission at the
+# actual write, without holding a cancellation lock while waiting for a reply.
+prompt_send_guard = ContextVar('prompt_send_guard', default=nullcontext)
 
 
 class GatewayTransportError(RuntimeError):
@@ -384,7 +389,11 @@ class GatewayClient:
             self._pending[rid] = None
             try:
                 request = json.dumps({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params})
-                self._socket.send(request)
+                if method == 'prompt.submit':
+                    with prompt_send_guard.get()():
+                        self._socket.send(request)
+                else:
+                    self._socket.send(request)
                 if self.history_stats is not None:
                     self.history_stats['calls'] += 1
                     self.history_stats['tx'] += len(request)  # json.dumps defaults to ASCII.

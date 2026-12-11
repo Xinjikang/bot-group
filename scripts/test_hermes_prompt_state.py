@@ -153,7 +153,7 @@ class WakePromptTests(unittest.TestCase):
         patches = [patch.object(auth, 'signing_keys', return_value=(1, {1: b'isolated-prompt-key'})),
                    patch.object(gateway, 'connection', side_effect=lambda *a, **kw:
                         (self.pool.acquire(self.home, ['fixture']), self.home, ['fixture'])),
-                   patch.object(wake, 'wake_system_prompt', side_effect=lambda *a: self.prompt),
+                   patch.object(wake, 'wake_system_prompt', side_effect=lambda *a, remote_workspace=None: self.prompt),
                    patch.object(wake, '_mcp_server_config', return_value={'command':'fixture','args':[],'env':{}}),
                    patch('engine.browser_resources.register', side_effect=self.resources),
                    patch.object(gateway, '_publish'), patch.object(gateway, '_start_worker')]

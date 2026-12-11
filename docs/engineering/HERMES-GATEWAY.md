@@ -98,15 +98,22 @@ MCP 初始化失败恢复使用现有终态结果与 `session.mutate editor_mcp`
 
 queued 执行通过 `prompt.cancel` 取消；started 执行通过携带 generation 的 `session.interrupt` 取消。只有对应 admission 的 terminal 回执才能结束执行。中断 ACK、WebSocket 断开和查看客户端退出均保留占用。用户停止工作执行时，经原生 `rewind` 回退本次指令；目标消息限定本次执行，回退目标和请求 ID 持久化后重试。
 
-引擎优雅停止/重启先关闭新任务入口：停派发期间新的写工具请求（`/msg`、`/thread`、`/thread/task-update`、`/inbox/seen`、`/task-tools/{operation}`、撤回）明确未受理，返回 503 且带 `X-Group-Not-Accepted:1`；管理查询（GET）与心跳保留。本地执行（Codex/旧 CLI）等待自然结束，默认 120 秒，超时终止；Hermes gateway 托管执行不取消、不等 bot 终态——本地收尾有界关闭全部 viewer 连接（硬超时 5 秒，覆盖挂住 RPC 与并发建立中的连接），保留未终态执行与浏览器资源，停机期间 worker 断线不误记 uncertain。引擎退出后重启，`recover()` 接回原任务：对账 bot 状态（`prompt.receipt` 查询原 admission），已结束收尾、没结束继续跟踪，不重新 `prompt.submit`（防重复派发），原 admission/submission 保留。远端接管异步进行，不阻塞引擎就绪。`start.bat` / `start.sh` 只有确认旧引擎进程退出和端口释放后才启动新引擎；快捷方式复用健康实例不经过停机。停机取消使用 `shutdown` 原因、保留会话历史，仅作用于本地执行；gateway 托管执行跨重启继续运行。
+引擎优雅停止/重启先关闭新任务入口：停派发期间新的写工具请求（`/msg`、`/thread`、`/thread/task-update`、`/inbox/seen`、`/task-tools/{operation}`、撤回）明确未受理，返回 503 且带 `X-Group-Not-Accepted:1`；管理查询（GET）与心跳保留。本地执行（Codex/旧 CLI）等待自然结束，默认 120 秒，超时终止；Hermes gateway 托管执行不取消、不等 bot 终态——本地收尾有界关闭全部 viewer 连接（硬超时 5 秒，覆盖挂住 RPC 与并发建立中的连接），保留未终态执行与浏览器资源，停机期间 worker 断线不误记 uncertain。引擎退出后重启，`recover()` 接回原任务：对账 bot 状态（`prompt.receipt` 查询原 admission），已结束收尾、没结束继续跟踪，沿用原 admission/submission，首次回执缺失时按下文条件恢复。远端接管异步进行，不阻塞引擎就绪。`start.bat` / `start.sh` 只有确认旧引擎进程退出和端口释放后才启动新引擎；快捷方式复用健康实例不经过停机。停机取消使用 `shutdown` 原因、保留会话历史，仅作用于本地执行；gateway 托管执行跨重启继续运行。
 
 终态结束本轮写入资格，保留会话凭据、MCP 配置及订阅；完成浏览器资源和引擎记录收尾后解除会话清理禁用。MCP 心跳使用自身 PID，仅有活跃执行时更新思考状态，凭据校验约束项目、话题和 inbox 类型。停机按 `session + started_at` 精确区分网关托管执行与本地执行，包含已终态但尚待清理的网关记录；同 session 的后继本地执行继续遵循本地收尾流程。停止失败时重新开放 viewer 连接和执行跟踪。
 
 执行终态与清理完成是两个独立状态机。终态回执落库即释放执行占用，历史逐执行凭据同时失效：`active()` 只看 `state != 'terminal'`，`cleanup_pending` 不算占用（不进入 busy 判定）；同一逻辑会话仍受「清理禁用」约束，清理恢复后才可复用，其他独立会话可运行。清理待办（`cleanup_pending=1`）按退避序列重试（1/2/4/8 秒）最多 5 次；`retry_count`、`next_retry_at` 与 `cleanup_deadline` 持久化，清理最终期限（`cleanup_deadline`）到期即转 `cleanup_failed` 停止重试。耗尽（重试 5 次或期限到期）转 `cleanup_failed`（`detail` 标记）并停止自动循环，保留 `cleanup_pending=1` 与会话禁用，仅人工明确重试才开启新预算。引擎启动恢复只续剩余额度，已耗尽或期限已过不自动重试；恢复沿用原 admission 与取消原因。取消有界：`cancel_deadline`=首次 cancel+30s、`reconcile_deadline`=首次 cancel+150s，超时转 `manual` 停止自动循环；单次 RPC 超时=min(默认 30s, 剩余预算)（仅取消/对账时生效，正常轮询保持默认 30s，不因 reconcile_deadline 过期而打断长时间运行执行）。清理走引擎自身 GatewayClient（ensure+ticket），非 run.token 执行凭据，撤销凭据不影响清理重试。清理登记按 execution_id/started_at 精确匹配，不按 session 删除，避免迟到清理误删后继执行。
 
-提交回执缺失时，当前公开接口缺少按 submission ID 只读找回 admission 的入口。适配器保留 `unknown`，到固定截止时间转 `manual` 并保留占用。管理员需核对原执行，自动重提保持关闭。已有 admission 的执行在断线后重新取一次性 ticket，并查询原回执。
+### 首次回执缺失与断线恢复
 
-已有 admission 且未取消的执行发生断线或收到 unknown 回执时，使用原 `execution_deadline` 作为查询预算；提交阶段的 `started_at + 150s` 限制仅用于尚未取得 admission 的执行。首次取消后使用原 `reconcile_deadline`。重启保持这些绝对时间与 admission/submission 身份，长执行跨过提交阶段预算后仍可接回终态。
+`prompt.receipt` 以 admission ID 查询。首次发送前，执行身份、注入点名关联和 `hermes_pending_submissions` 在同一个事务中落盘。暂存表记录最终文本、网关实例、机器人、绑定代次、连接类型和补投次数。正文可能含用户输入及规则，按业务库敏感数据保护。取得准入 ID、停止、转人工或终态时，触发器在同一事务中移除暂存行。旧执行缺少暂存行时仅允许只读找回。
+
+1. 恢复连接后以 `session.resume(omit_messages=true)` 获取快照。已有准入 ID 时直查原回执。缺少 ID 时先匹配 `pending[].input_id == submission_id` 并验证唯一性、会话和 profile。
+2. 未命中且会话空闲时，核对原网关实例、profile、连接类型和 `durable-admission-v1`，复核授权、绑定代次、话题轮次和任务归属。全部通过才按原 `session_id + submission_id + text` 调用 `prompt.submit`。引擎沿用原执行和作业，后到消息留给后续调度。Hermes 按认证主体、目标会话和请求 ID 去重，载荷冲突时暂停核对。幂等依赖同一原生身份及准入记录留存，网关实例变化时禁止补投。
+3. 找回的准入 ID 先落库，再用 `prompt.receipt(include_result=true)` 获取完整回执。查询断线后继续只读查询。原有委派、点名、规则确认、终态清理和队列推进按原执行处理。
+4. 首次确认沿用 150 秒绝对期限，最多补投 4 次，重启沿用剩余额度。查询、离线和传输失败由工作线程按 1、2、4、8、15 秒封顶退避。两种 Relay 连接方向握手成功均唤醒对应成员的等待线程。终态清理阶段的离线等待受原清理期限约束，离线本身不消耗清理失败次数。
+5. 已准入的任务沿用原执行期限。无执行期限的会话在连续失去状态 300 秒后转人工，正常排队或执行回执重置连续失联计时。停止意图与 WebSocket 写入按执行互斥，停止落库后仅查找原准入并按原停止流程处理。已发出的请求仍可能完成。缺少 ID 且快照中也找不到原输入时，停止后无法凭公开接口查询已结束的输入，保留占用供人工核对。
+6. 首次提交明确被参数或权限检查拒绝时按 `not_submitted` 本地收尾。恢复过程中的身份冲突、绑定失效、参数或权限拒绝、重试额度耗尽均保留原执行供人工核对。运维人员应核实原执行的 submission、admission 和终态，避免重复派发。
 
 ## 空闲唤醒的 reasoning 覆盖
 
@@ -118,7 +125,7 @@ AGENTS.md、SOUL 和记忆通过用户主动 `/new` 刷新。v0.22.5 在同 sid 
 
 引擎协作规则采用[两层持久化判重](../design/2026-10-30-hermes-prompt-dedup.md)。`hermes_prompt_state` 按 `(profile_id, session_id)` 保存系统层初始 `system_hash` 和用户层最新受理 `user_hash`；有用户层记录时以它为比较依据，配置 A→B→A 会再次补充 A。首次创建与 `/new` 创建时注入当前项目规则并记录系统层哈希；既有和迁移会话保持未知系统层哈希，首次向用户消息补齐后记用户层。哈希只覆盖规则正文，动态唤醒信号保持独立。
 
-`hermes_prompt_updates` 在 `ledger.prepare` 提交前保存本轮候选哈希。`apply_receipt` 校验 profile/session/admission 与执行代数后，在同一事务中处理 queued/started/terminal 回执和用户层哈希；unknown 回执继续等待对账。更新按持久序号投影，重复、迟到回执保持幂等。首回执丢失且 admission ID 未知时保留执行占用，按现有期限转人工核对；可取得原 admission 的后续回执时继续原执行对账。明确未提交时保留旧哈希，停止后的原生 rewind 成功时撤销对应更新。状态写入失败与执行回执一起回滚。
+`hermes_prompt_updates` 在 `ledger.prepare` 提交前保存本轮候选哈希。`apply_receipt` 校验 profile/session/admission 与执行代数后，在同一事务中处理 queued/started/terminal 回执和用户层哈希；unknown 回执继续等待对账。更新按持久序号投影，重复、迟到回执保持幂等。首回执丢失且 admission ID 未知时保留执行占用，按上述恢复流程找回原准入，超出预算转人工核对；可取得原 admission 的后续回执时继续原执行对账。明确未提交时保留旧哈希，停止后的原生 rewind 成功时撤销对应更新。状态写入失败与执行回执一起回滚。
 
 空闲会话通过新的 viewer 恢复时，profile 配置派生的 max_turns、checkpoints 和 terminal 字段重新计算；删除配置恢复原生默认值，显式选择的 cwd/workspace 保持。普通 CLI 会话的配置派生 toolsets 随配置刷新。editor MCP 会话的工具集随 editor manifest 冻结；引擎仅在会话配置变化或凭据交接时通过 editor_mcp mutation 更新，普通轮次由原生 admission 检查工具描述变化。
 

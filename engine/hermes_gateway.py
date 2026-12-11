@@ -13,6 +13,7 @@ import uuid
 from . import db, hermes_runtime
 from . import hermes_gateway_ledger as ledger, hermes_gateway_sessions as sessions
 from . import hermes_prompt_state as prompt_state
+from . import hermes_submission as submission
 from . import hermes_startup as startup
 from .hermes_gateway_client import (GatewayClient, GatewayRefusal, GatewayTransportError,
                                     GatewayUnavailable, discover, ensure)
@@ -432,23 +433,18 @@ def spawn(profile, kind, signal, thread_id, project, *, bot, workdir, model_args
             task_id=bound_task, job_id=job_id, event_floor=floor, source='', python=json.dumps(command), home=home,
             workdir=workdir, session_id=snapshot['session_id'], profile_id=description['profile_id'], started_at=start,
             parent_id=topic['turn_parent_id'] if topic else None, round_no=topic['round'] if topic else None,
-            prompt_hash=prompt_hash, relay_message_ids=[m['message_id'] for m in relay_inputs or ()])
-        # req#168 manager node1985：实际注入的点名须在网关可收到 prompt.submit
-        # 之前持久关联到 submission——attach 与 prepare 同一事务边界（attach 的
-        # commit 把两者一起落盘，且必然先于 submit RPC），settle_thread 在 submit
-        # 期间收口时行已带 submission_id，不会被误标 expired；之后权威回执
-        # （apply_receipt → settle_by_submission）按同一 submission 结算。
-        from . import relay
-        relay.attach_submission(conn, message_ids=injected_ids, member=profile,
-                                submission_id=row['submission_id'])
+            prompt_hash=prompt_hash, relay_message_ids=[m['message_id'] for m in relay_inputs or ()],
+            injected_ids=injected_ids, outbox=submission.stage(description, grant, signal, isinstance(client, RelayLease)))
         _publish(row)
         browser_resources.register(conn, {}, project=project, profile=profile, session=session,
                                    started_at=start, thread_id=thread_id, task_id=bound_task,
                                    session_context=hermes_session_auth.context(grant))
         conn.commit()
+        if ledger.read(conn, row['execution_id'])['cancel_reason']:
+            raise GatewayRefusal('cancelled_before_submit')
         attempted = True
         with startup.phase(profile, project, session, 'submit'):
-            receipt = client.rpc('prompt.submit', session_id=row['session_id'], submission_id=row['submission_id'], text=signal)
+            receipt = submission.submit(client, conn, row, signal)
         row = ledger.apply_receipt(conn, row['execution_id'], receipt)
         # 同一 submission 的确认回执：receipt 已被网关受理（queued/started/终态）才算
         # admitted；unknown 等未确认状态不算（manager node1977 ②——不确定期间不得
@@ -461,8 +457,11 @@ def spawn(profile, kind, signal, thread_id, project, *, bot, workdir, model_args
     except Exception as exc:
         if row is None:
             raise
-        if attempted:
-            ledger.uncertain(conn, row['execution_id'], type(exc).__name__)
+        if attempted and not submission.refused_before_admission(exc):
+            if submission.permanent(exc):
+                submission.hold(conn, row['execution_id'], exc.reason)
+            else:
+                ledger.uncertain(conn, row['execution_id'], type(exc).__name__)
         else:
             ledger.not_submitted(conn, row['execution_id'], str(exc))
         _start_worker(row['execution_id'])
@@ -592,6 +591,7 @@ def _watch(execution_id, *, retry_manual=False):
     client = None
     recovery_started_at = time.monotonic()
     leaving_recovery_probe = False
+    failures = 0
     conn = db.get_connection()
     try:
         while True:
@@ -602,9 +602,9 @@ def _watch(execution_id, *, retry_manual=False):
                 time.sleep(0.1)
                 continue
             row = ledger.read(conn, execution_id)
-            if (row['state'] != 'terminal' and row['cancel_reason']
+            if (row['state'] != 'terminal' and (row['cancel_reason'] or not row['admission_id'])
                     and time.time() >= row['reconcile_deadline']):
-                detail = row['detail'] or 'Cancellation confirmation deadline exceeded'
+                detail = row['detail'] or 'Admission confirmation deadline exceeded'
                 if not _record_uncertain(conn, execution_id, detail):
                     continue
                 row = ledger.read(conn, execution_id)
@@ -654,12 +654,17 @@ def _watch(execution_id, *, retry_manual=False):
                     if wake._shutting_down.is_set() or (row['cleanup_deadline']
                             and time.time() >= row['cleanup_deadline']):
                         continue
+            seen = submission.version(row['profile'])
             try:
+                if row['state'] == 'terminal' and row['outcome'] == 'not_submitted':
+                    if _finish(conn, row, None):
+                        return
+                snapshot = None
                 if client is None:
                     client, _, _ = connection(row['profile'], home=row['home'], command=json.loads(row['python']))
                     if wake._shutting_down.is_set():
                         continue
-                    sessions.attach(client, row['session_id'], omit_messages=True)
+                    snapshot = sessions.attach(client, row['session_id'], omit_messages=True)
                 if row['state'] == 'terminal':
                     if _finish(conn, row, client):
                         return
@@ -683,12 +688,23 @@ def _watch(execution_id, *, retry_manual=False):
                     continue
                 if row['execution_deadline'] and time.time() >= row['execution_deadline'] and not row['cancel_reason']:
                     ledger.cancel(conn, execution_id, 'timeout')
+                if not row['admission_id']:
+                    if snapshot is None:
+                        snapshot = sessions.attach(client, row['session_id'], omit_messages=True)
+                    submission.recover(client, conn, ledger.read(conn, execution_id), snapshot,
+                                       remote=isinstance(client, RelayLease))
                 row = ledger.reconcile(client, conn, execution_id, retry_manual=manual_attempt)
+                if row['admission_id'] and row['state'] != 'unknown':
+                    failures = 0
                 _sync_run_state(row)
                 _sync_delegation_state(conn, row)
                 if row['state'] == 'manual':
                     logger.error('Hermes execution %s entered manual; automatic reconciliation stopped', execution_id)
                     return
+                if row['state'] == 'unknown':
+                    failures += 1
+                    submission.wait(row, seen, failures, isinstance(client, RelayLease))
+                    continue
                 from . import hermes_approvals
                 hermes_approvals.sync(conn, row, client)
                 from . import hermes_gateway_steer
@@ -711,6 +727,10 @@ def _watch(execution_id, *, retry_manual=False):
                         logger.error('Hermes cleanup deadline exceeded for execution %s; '
                                      'manual retry required: %s', execution_id, detail)
                         return
+                    if isinstance(exc, RelayOffline) and row['cleanup_deadline']:
+                        failures += 1
+                        submission.wait(row, seen, failures, True)
+                        continue
                     if detail == 'session_busy' and row['cleanup_deadline']:
                         # Native cancellation may acknowledge the admission before
                         # its runner becomes idle. The absolute deadline bounds polling.
@@ -728,15 +748,21 @@ def _watch(execution_id, *, retry_manual=False):
                         client.close()
                         client = None
                     continue
-                if not _record_uncertain(conn, execution_id, detail):
+                if submission.permanent(exc):
+                    submission.hold(conn, execution_id, detail)
+                elif not _record_uncertain(conn, execution_id, detail):
                     continue
                 row = ledger.read(conn, execution_id)
                 _sync_run_state(row)
                 if row['state'] == 'manual':
                     return
+                remote = isinstance(client, RelayLease) or isinstance(exc, RelayOffline)
                 if client:
                     client.close()
                     client = None
+                failures += 1
+                submission.wait(row, seen, failures, remote)
+                continue
             time.sleep(3)
     finally:
         if client:
@@ -843,6 +869,7 @@ def cancel(session, *, reason='user', timeout=30):
             return False
         for row in rows:
             row = ledger.cancel(conn, row['execution_id'], reason)
+            submission.notify(row['profile'])
             _sync_run_state(row)
             _start_worker(row['execution_id'], retry_manual=reason == 'user' and row['state'] == 'manual')
         deadline = time.monotonic() + timeout
