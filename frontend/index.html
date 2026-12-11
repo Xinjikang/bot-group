@@ -258,6 +258,21 @@ body::before{
   white-space:pre-wrap;word-break:break-word;color:var(--fg);
 }
 .msg-content .mention{color:var(--cyan);font-weight:600;padding:0 3px;border-radius:3px}
+.msg-content.msg-markdown{white-space:normal;overflow-wrap:anywhere}
+.msg-markdown > * + *{margin-top:.55em}
+.msg-markdown :is(h1,h2,h3,h4,h5,h6){font-size:1.08em;line-height:1.5}
+.msg-markdown h1{font-size:1.25em}
+.msg-markdown h2{font-size:1.15em}
+.msg-markdown :is(ul,ol){padding-inline-start:1.8em}
+.msg-markdown li + li{margin-top:.16em}
+.msg-markdown blockquote{border-inline-start:3px solid var(--accent);padding-inline-start:.75em;color:var(--fg-2)}
+.msg-markdown a{color:var(--cyan);text-underline-offset:2px}
+.msg-markdown code{font: .94em/1.5 Consolas,monospace;background:var(--hover);padding:.1em .3em;border-radius:4px;white-space:pre-wrap}
+.msg-markdown pre{padding:.65em .85em;background:var(--hover);border:1px solid var(--border-soft);border-radius:6px;overflow-x:auto}
+.msg-markdown pre code{display:block;background:none;padding:0;white-space:pre;word-break:normal;overflow-wrap:normal}
+.msg-markdown table{display:block;overflow-x:auto;border-collapse:collapse}
+.msg-markdown :is(th,td){padding:.25em .6em;border:1px solid var(--border)}
+.msg-markdown hr{border:0;border-top:1px solid var(--border)}
 .msg-closed-hl .msg-content{border-left:3px solid var(--ok);background:rgba(75,200,138,.07)}
 /* req#41 task#78：撤回态样式 */
 .recovery-notice-state{margin:4px 0 0;padding:4px 8px;border-left:2px solid var(--border);font-size:12px;color:var(--fg-2);overflow-wrap:anywhere}
@@ -1547,6 +1562,7 @@ html[data-theme="light"] #app-settings-menu .theme-moon{display:block}
 <script src="/app/commands.js"></script>
 <script src="/app/member_identity.js?v=20260930-mentions"></script>
 <script src="/app/user_settings.js?v=20261023"></script>
+<script src="/app/assets/markdown-it-15.0.3.min.js"></script>
 <script>
 "use strict";
 // ======================== 语言切换 ========================
@@ -3075,18 +3091,6 @@ function NAME_OF(p) {
   const m = S.members.find(x => x.profile === p);
   return m && m.display_name ? m.display_name : p;
 }
-function renderMentions(text, mentions) {
-  if (!mentions.length) return esc(text);
-  const handles = [...mentions].sort((a, b) => b.length - a.length)
-    .map(handle => handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const pattern = new RegExp("@(" + handles.join("|") + ")(?![A-Za-z0-9_-])", "g");
-  let html = "", end = 0;
-  for (const match of text.matchAll(pattern)) {
-    html += esc(text.slice(end, match.index)) + '<span class="mention">@' + esc(NAME_OF(match[1])) + '</span>';
-    end = match.index + match[0].length;
-  }
-  return html + esc(text.slice(end));
-}
 const fmtTs = (s) => String(s || "").replace("T", " ").slice(5, 16);
 // Stable member colors, independent of each project's freely defined roles.
 function AV_CLASS(profile) {
@@ -3173,7 +3177,8 @@ function renderMsg(m, thinking = []) {
     return div;
   }
 
-  const content = renderMentions(m.content, mentions);
+  const renderText = messageTextRenderer(mentions);
+  const markdown = m.sender_type === "engine" ? null : renderMessageMarkdown(m.content, renderText);
 
   div.innerHTML = `
     <div class="avatar ${AV_CLASS(m.sender)}">${esc(Array.from(NAME_OF(m.sender))[0])}</div>
@@ -3185,7 +3190,7 @@ function renderMsg(m, thinking = []) {
         ${threadTag}${atTag}${mentionsYouTag}${closeTag}${steerReceipts}
         ${S.isUserIdentity ? `<button type="button" class="msg-retract-btn" data-retract="${m.id}" title="${t("retract_message_title")}">${t("retract")}</button>` : ""}
       </div>
-      <div class="msg-content">${content}</div>
+      <div class="msg-content${markdown ? " msg-markdown" : ""}">${markdown ?? renderText(m.content)}</div>
     </div>`;
   const meta = div.querySelector(".msg-meta");
   const messageBody = div.querySelector(".msg-body");
@@ -3218,6 +3223,49 @@ function renderMsg(m, thinking = []) {
     messageBody.insertBefore(panel, contentNode);
   }
   return div;
+}
+
+function messageTextRenderer(mentions) {
+  if (!mentions.length) return esc;
+  const handles = [...mentions].sort((a, b) => b.length - a.length)
+    .map(handle => handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp("@(" + handles.join("|") + ")(?![A-Za-z0-9_-])", "g");
+  return text => {
+    let html = "", end = 0;
+    for (const match of text.matchAll(pattern)) {
+      html += esc(text.slice(end, match.index)) + '<span class="mention">@' + esc(NAME_OF(match[1])) + '</span>';
+      end = match.index + match[0].length;
+    }
+    return html + esc(text.slice(end));
+  };
+}
+
+const messageMarkdown = typeof markdownit === "function" && markdownit({html: false, breaks: true});
+if (messageMarkdown) {
+  // Attachments own image loading. Only ordinary text tokens resolve member names.
+  messageMarkdown.disable("image");
+  messageMarkdown.validateLink = url => /^https?:\/\//i.test(url);
+  messageMarkdown.renderer.rules.text = (tokens, i, options, env) => env.renderText(tokens[i].content);
+  messageMarkdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
+    tokens[i].attrSet("target", "_blank");
+    tokens[i].attrSet("rel", "noopener noreferrer");
+    return renderer.renderToken(tokens, i, options);
+  };
+}
+
+function renderMessageMarkdown(text, renderText) {
+  if (!messageMarkdown) return null;
+  try {
+    const env = {renderText};
+    const tokens = messageMarkdown.parse(text, env);
+    // Keep the original text node and whitespace for plain chat messages.
+    if (tokens.length === 3 && tokens[0].type === "paragraph_open"
+        && tokens[1].children.every(t => t.type === "text" || t.type === "softbreak")
+        && !/[\\&]/.test(text)) return null;
+    return messageMarkdown.renderer.render(tokens, messageMarkdown.options, env).trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 // req#48 task#83：撤回一条消息（本人/user 可撤，他人 403 由后端把关）
