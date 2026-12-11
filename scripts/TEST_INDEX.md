@@ -28,6 +28,31 @@ Windows Codex 代理、宿主 default 的目录映射和工作区修复后的续
 
 ## 消息界面
 
+### Markdown 正文
+
+在隔离项目的群聊和话题中，用成员选择器插入一次点名，然后粘贴以下内容。分别检查新消息和刷新后载入的历史消息。
+
+````markdown
+图里**没有公式文本**，中间标着 `+` 和 `=`。
+
+**三点要收紧：**
+1. **第一项**，保留中文标点。
+2. **第二项**，保留行内代码 `@user **原文**`。
+3. **第三项**，保留换行。
+
+- [示例](https://example.org/)
+- <img src=x onerror=alert(1)>
+- [无效链接](javascript:alert(1))
+
+```text
+@user **原文**
+```
+````
+
+核对加粗、两类列表、代码和点名显示。代码中的符号保持可见，HTML 显示为文字，只有 HTTPS 示例可点击。选中加粗文字，再加载其他消息，核对选区和原始消息内容。深浅主题各检查一次，窄栏检查时只显示消息列。点名和系统事件回归运行 `node scripts/test_mentions_you.cjs`、`node scripts/test_system_notification.cjs`、`python -B -X utf8 -m scripts.test_member_mentions_browser` 和 `python -B -X utf8 -m scripts.test_mentions_you_browser`。浏览器测试需要 Playwright 和 Chrome。
+
+### 消息控件
+
 远程配置和同名点名联合回归使用 `python -B -X utf8 -m scripts.verify_relay_first_join_network --profile-mentions --browser --lan <本机隔离网卡IPv4> --port <分配端口> --hermes-source <Hermes源码> --evidence <绝对报告目录>`。可传 `--plugin-dir <解包目录>` 核验分发资产。两台临时网关的物理 profile 均为 default；检查大于 1 MiB 的配置双向回读、备份、版本冲突和双向 WSS 环境配置编辑，并验证两种点名顺序的页面显示、收件箱和网关 submission ID。独立界面回归使用 `python -B -X utf8 -m scripts.test_member_mentions_browser`。协议协商、旧插件与掉线处理使用 `python -B -X utf8 -m unittest scripts.test_profile_config scripts.test_relay_multiple_engines`。
 
 以下浏览器用例在安装了 Playwright 和 Chrome 的项目 Python 环境中运行，使用隔离消息数据。
@@ -435,7 +460,7 @@ DSH 成员字段移除与强制 Auto：`.venv/Scripts/python.exe -X utf8 -B -m u
 
 Profile 模型凭证与执行异常：`.venv\Scripts\python.exe -X utf8 -B -m unittest scripts.test_profile_credentials scripts.test_profile_create scripts.test_execution_errors scripts.test_profile_config scripts.test_task_retry scripts.test_wake_pid_watch scripts.test_hermes_transport scripts.test_stop_scope -q`。覆盖静态 provider 扫描且源码未执行、默认/指定来源、自定义 key_env、多个 key 与地址、渠道排除、不兼容回滚；真实子进程 stderr、分类、脱敏、持久化去重、话题父消息、主动停止及重试。补充回归运行 `scripts.test_codex_driver_regressions scripts.test_wmic_free_wake scripts.test_engine_shutdown`，覆盖 Codex 过期凭证、实际唤醒链路及停机。浏览器运行 `scripts/test_profile_create_browser.py --evidence <主目录报告目录>/browser`，验证默认来源创建、无认证勾选框、桌面异常消息刷新恢复，以及创建对话框 390px 深浅主题。使用隔离目录、数据库和合成凭证；Hermes 安装版本升级后先检查静态适配器兼容性。
 
-正式 Release 验收：从干净提交构建八项发布资产（含远程插件和单文件安装器），核对 Git 跟踪文件、包内外清单、VERSION 与摘要；运行 `.venv\Scripts\python.exe -X utf8 -B -m unittest scripts.test_public_installer scripts.test_release_upgrade scripts.test_legacy_release_upgrade scripts.test_windows_bat.BatBytesTests -q`。公开发布后运行 `.venv\Scripts\python.exe -X utf8 -B scripts/verify_public_install.py --shell powershell --port <隔离空闲端口> --evidence <主目录报告目录>/public-install`，验证匿名下载、真实依赖安装、重复安装、BAT 启停、HTTP 页面及默认升级检查。此验收关闭真实桌面快捷方式生成，浏览器调用由记录器接收。报告记录发布提交、tag、八项资产摘要、退出码与实例清理结果；最新发布说明见 [v0.3.7](../docs/releases/v0.3.7.md)。
+正式 Release 验收：从干净提交构建八项发布资产（含远程插件和单文件安装器），核对 Git 跟踪文件、包内外清单、VERSION 与摘要；运行 `.venv\Scripts\python.exe -X utf8 -B -m unittest scripts.test_public_installer scripts.test_release_upgrade scripts.test_legacy_release_upgrade scripts.test_windows_bat.BatBytesTests -q`。公开发布后运行 `.venv\Scripts\python.exe -X utf8 -B scripts/verify_public_install.py --shell powershell --port <隔离空闲端口> --evidence <主目录报告目录>/public-install`，验证匿名下载、真实依赖安装、重复安装、BAT 启停、HTTP 页面及默认升级检查。此验收关闭真实桌面快捷方式生成，浏览器调用由记录器接收。报告记录发布提交、tag、八项资产摘要、退出码与实例清理结果；最新发布说明见 [v1.0.3](../docs/releases/v1.0.3.md)。
 
 维护模块与 Hermes 共存：设置 `HERMES_TEST_SOURCE` 为已安装 Hermes 源码根，运行 `.venv\Scripts\python.exe -X utf8 -B -m unittest scripts.test_maintenance_namespace scripts.test_app_updates scripts.test_app_upgrade scripts.test_slash_injection_review -q`。覆盖同一进程内两种导入顺序、真实 SessionDB 创建/恢复/新建、更新检查和重启模块共存，以及基础 Python CLI、发布清单和独立 bootstrap 资产。`test_app_upgrade_integration` 另从提交 `1ac85a2d4fccc751343c940c3312f660314bd67d` 构造旧 tools 包安装，验证旧 API/助手迁移至 engine.maintenance、就绪失败回滚及成功后重启；配套运行 `test_service_restart`、`test_engine_shutdown`、`test_legacy_release_upgrade`。安装/发布回归沿用 `test_install`、`test_bootstrap`、`test_mcp_lock`、`test_release_upgrade`、`test_upgrade`、`test_public_installer`、`test_windows_bat`、`test_service`、`test_identity_repair`。入口位于 `tools/`，实现由 `engine.maintenance` 导入。
 

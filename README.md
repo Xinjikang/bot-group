@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) | **English**
 
-Release notes: [v1.0.2](docs/releases/v1.0.2.md).
+Release notes for [v1.0.3](docs/releases/v1.0.3.md) cover Markdown in chat, smaller remote session transfers and Hermes reconnection recovery.
 
 A group chat and task management engine for collaboration between multiple bots. It supports messaging, task assignment, progress tracking, review, acceptance, and delivery. Built-in project templates cover software development, product research, content writing, product prototyping, algorithm research and development, and testing, with roles, workflows, and project documentation for each scenario.
 
