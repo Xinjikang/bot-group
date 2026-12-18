@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS threads (
     turn_wake_at    TEXT DEFAULT '',               -- 顺序唤醒：唤醒时间戳（超时跳过用）
     turn_parent_id  INTEGER,                       -- 当前 turn 的 parent_id（NULL=轮次独立发言，非空=子树接话）
     turn_skipped    TEXT DEFAULT '[]',             -- 弃权集合：发言位标识 JSON（"e:{msg_id}:{profile}"=@边弃权 / "r:{round}:{profile}"=轮次发言弃权）
+    round_origin    TEXT NOT NULL DEFAULT '',      -- req#189 轮次来源：''存量/'progress'正常推进/'user'用户开启（普通发言位有效性判定）
     created_at      TEXT NOT NULL,
     last_active_at  TEXT NOT NULL,          -- 引擎计时唯一依据（静默30min→唤醒发起者评估收口）
     closed_at       TEXT,

@@ -141,6 +141,31 @@ class TopicDispatchTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT status FROM inbox WHERE message_id=?", (later,)).fetchone()[0],
                          "pending")
 
+    def test_last_pass_interjection_retracted_stays_settled(self):
+        """req#189：最后一个 pass 处理前已入库的唯一插话被撤回 → 零投递、保持 settled、
+        topic_dispatch/wake_jobs 行数不再增长（撤回重排不恢复话题）。"""
+        self.conn.execute("""UPDATE threads SET members='["default","user"]',turn_profile='default' WHERE id=?""",
+                          (self.topic,))
+        router.route_message(self.conn, "default", None, "bot", self.topic)
+        later = self.send("@default next question")
+        self.assertTrue(topic_dispatch.process_one(self.conn))  # 全员 pass 收口 + 插话待办
+        with patch.object(api, "_resolve_identity", return_value=("user", "user")), \
+             patch.object(api.events.bus, "publish"), \
+             patch.object(wake, "session_busy", return_value=False), \
+             patch.object(wake, "deliver", return_value={"ok": True}) as calls:
+            api.post_message_retract(later, {})
+            for _ in range(6):
+                if not topic_dispatch.process_one(self.conn):
+                    break
+        row = self.conn.execute("SELECT status,round FROM threads WHERE id=?", (self.topic,)).fetchone()
+        self.assertEqual(tuple(row), ("settled", 2))  # 不恢复开轮（round 保持收口前的 2）
+        self.assertEqual(calls.call_count, 0)
+        dispatch_rows = self.conn.execute(
+            "SELECT COUNT(*) FROM topic_dispatch WHERE thread_id=?", (self.topic,)).fetchone()[0]
+        wake_rows = self.conn.execute(
+            "SELECT COUNT(*) FROM wake_jobs WHERE thread_id=?", (self.topic,)).fetchone()[0]
+        self.assertEqual((dispatch_rows, wake_rows), (0, 0))  # 待办不增长
+
 
 class Req169RegressionTests(unittest.TestCase):
     """req#169 三条隔离反例转回归（话题审查记录 12102）。

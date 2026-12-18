@@ -147,15 +147,24 @@ def process_one(conn):
             else:
                 router.settle_thread(conn, tid, through_id=job["through_id"])
                 next_round = topic["round"]
-                if conn.execute("SELECT 1 FROM topic_dispatch WHERE thread_id=? LIMIT 1", (tid,)).fetchone():
+                # req#189：恢复判据只认「可见用户消息」的待办——撤回重排会写
+                # trigger_msg_id 为空的待办、已撤回消息的待办也仍在表里，二者
+                # 都不应重新开轮；其余待办照常逐条处理删除。
+                resumable = conn.execute(
+                    "SELECT 1 FROM topic_dispatch d JOIN messages m ON m.id=d.trigger_msg_id "
+                    "WHERE d.thread_id=? AND d.trigger_msg_id IS NOT NULL "
+                    "AND m.sender='user' AND m.retract_by IS NULL LIMIT 1",
+                    (tid,),
+                ).fetchone() is not None
+                if resumable:
                     # A user interjection was already saved while this last pass
                     # was being evaluated. It resumes the following round.
                     next_round += 1
-                    conn.execute("UPDATE threads SET status='open',round=? WHERE id=?", (next_round, tid))
+                    conn.execute("UPDATE threads SET status='open',round=?,round_origin='user' WHERE id=?", (next_round, tid))
             if next_round != topic["round"]:
                 # Interjections accepted during the snapshot belong to the new
-                # round. Only still-pending messages have provisional routing data.
-                conn.execute("UPDATE messages SET round=? WHERE sender='user' AND id IN "
+                # round. Only still-pending visible messages are restamped.
+                conn.execute("UPDATE messages SET round=? WHERE sender='user' AND retract_by IS NULL AND id IN "
                              "(SELECT trigger_msg_id FROM topic_dispatch WHERE thread_id=?)",
                              (next_round, tid))
     except Exception:

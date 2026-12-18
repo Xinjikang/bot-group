@@ -80,7 +80,7 @@
 
   function stateFor(project) {
     if (!states.has(project)) {
-      const state = {cursor: null, pending: new Map(), request: null};
+      const state = {cursor: null, pending: new Map(), request: null, rescan: false};
       for (const storageName of storageNames) mergeSaved(state, savedState(storageName, project));
       states.set(project, state);
     }
@@ -144,13 +144,21 @@
     const project = S.currentProject;
     if (!project) return;
     const state = stateFor(project);
-    if (state.request) return state.request;
+    if (state.request) {
+      // The current response may predate the event that triggered this refresh.
+      state.rescan = true;
+      return state.request;
+    }
     state.request = (async () => {
       try {
         // First use starts with the latest window. Thereafter the persisted
         // cursor catches every new message, including those received offline.
+        // The very first scan (cursor still null) only seeds the desktop
+        // notification baseline; every later batch - including the first
+        // scan after a reload - reports genuinely new arrivals.
         let more;
         do {
+          state.rescan = false;
           const initial = state.cursor === null;
           const query = initial ? 'limit=100' : state.cursor === 0 ? 'since_id=0'
             : `since_id=${state.cursor}&limit=500`;
@@ -165,25 +173,59 @@
           state.cursor = (result.messages || []).reduce((id, m) => Math.max(id, m.id), state.cursor || 0);
           more = !initial && result.has_more === true && state.cursor > (previous || 0);
           save(project, state);
-          if (S.currentProject === project) update();
+          if (S.currentProject === project) {
+            update();
+            // Only the project-wide scan sees new mentions outside the selected topic.
+            const incoming = (result.messages || []).filter(m => m.project === project);
+            globalThis.desktopNotifications?.observe(incoming, initial, state.pending);
+          }
         } while (more);
       } catch (error) { console.warn('Mention navigation refresh failed:', error); }
       finally { state.request = null; }
+      if (state.rescan && S.currentProject === project) return refresh();
     })();
     return state.request;
   }
 
-  async function nextMention() {
+  async function nextMention(threadId = null) {
     if (navigating) return;
-    const target = pendingForView()[0];
-    if (!target) return;
     const project = S.currentProject;
     const state = stateFor(project);
+    // Look up the pending queue globally; the current view must not hide
+    // mentions of other conversations when a desktop notification for one
+    // of them is clicked.
+    const allPending = () => [...state.pending.values()].sort((a, b) => a.id - b.id);
+    const target = allPending().find(m => threadId === 'p2p'
+      ? m.thread_id == null
+      : threadId == null
+        ? (S.currentThread == null || m.thread_id === S.currentThread)
+        : m.thread_id === threadId);
+    if (!target) return;
     let view = S.messageView;
     const current = () => S.currentProject === project && S.messageView === view;
     navigating = true;
     update();
     try {
+      // Desktop-notification clicks may point at another conversation:
+      // switch the view first, then keep locating inside it.
+      if (threadId != null && threadId !== 'p2p' && S.currentThread !== threadId) {
+        const selecting = selectThread(threadId);
+        view = S.messageView;
+        await selecting;
+        if (!current()) return;
+      } else if (threadId === 'p2p' && S.currentThread != null) {
+        selectGroup();
+        view = S.messageView;
+        if (!current()) return;
+      } else if (target.thread_id != null && !S.currentThread
+          && !S.threads.some(t => t.id === target.thread_id && !t.hidden)) {
+        // Hidden topics can still be opened directly without changing their
+        // persisted visibility setting.
+        const selecting = selectThread(target.thread_id);
+        view = S.messageView;
+        await selecting;
+        if (!current()) return;
+      }
       // Recheck the target before acknowledging: it may have been retracted
       // while this browser was closed or while its topic was off screen.
       const result = await api(`/messages?since_id=${target.id - 1}&before_id=${target.id + 1}`
@@ -194,15 +236,6 @@
         state.pending.delete(target.id);
         save(project, state);
         return;
-      }
-      if (target.thread_id != null && !S.currentThread
-          && !S.threads.some(t => t.id === target.thread_id && !t.hidden)) {
-        // Hidden topics can still be opened directly without changing their
-        // persisted visibility setting.
-        const selecting = selectThread(target.thread_id);
-        view = S.messageView;
-        await selecting;
-        if (!current()) return;
       }
       if (target.id > (S.msgs.at(-1)?.id || 0)) {
         await refreshMessages();
@@ -241,7 +274,7 @@
   }
 
   bottom.addEventListener('click', () => { box.scrollTop = box.scrollHeight; update(); });
-  mentions.addEventListener('click', nextMention);
+  mentions.addEventListener('click', () => nextMention());
   box.addEventListener('scroll', update, {passive: true});
   new ResizeObserver(update).observe(box);
   // Topic refreshes and folding may change visibility without scrolling.
@@ -259,7 +292,7 @@
     if (S.currentProject === project) update();
   });
   globalThis.messageNavigation = {
-    observe, refresh, update,
+    observe, refresh, update, nextMention, isMention,
     reset() {
       visibleSince.clear(); clearTimeout(readTimer);
       bottom.hidden = true; mentions.hidden = true;

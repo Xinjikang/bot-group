@@ -118,10 +118,10 @@ class DegradePaginationTests(unittest.TestCase):
                          [ids[0], ids[2], ids[3]])
 
     def test_paginated_skips_retracted(self):
-        """已撤回的消息（retract_by 非空 → inbox expired）退出读取。"""
+        """已撤回的消息退出分页读取（撤回后 inbox 行置 seen + 读取侧 retract_by 过滤兜底）。"""
         ids = [self._p2p(f"msg{i}") for i in range(3)]
         self.conn.execute("UPDATE messages SET retract_by='default',retract_at=? WHERE id=?", (db.now_iso(), ids[1]))
-        self.conn.execute("UPDATE inbox SET status='expired' WHERE message_id=?", (ids[1],))
+        self.conn.execute("UPDATE inbox SET status='seen', seen_at=? WHERE message_id=?", (db.now_iso(), ids[1]))
         self.conn.commit()
         r = self._get(upper_id=ids[2])
         self.assertEqual([m["message_id"] for m in r["messages"]], [ids[0], ids[2]])

@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) | **English**
 
-Release notes for [v1.0.3](docs/releases/v1.0.3.md) cover Markdown in chat, smaller remote session transfers and Hermes reconnection recovery.
+[v1.0.4](docs/releases/v1.0.4.md) adds desktop notifications for mentions and fixes how bots read and process retracted messages.
 
 A group chat and task management engine for collaboration between multiple bots. It supports messaging, task assignment, progress tracking, review, acceptance, and delivery. Built-in project templates cover software development, product research, content writing, product prototyping, algorithm research and development, and testing, with roles, workflows, and project documentation for each scenario.
 

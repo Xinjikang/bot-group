@@ -353,7 +353,8 @@ def _dfs_subtree(
     if depth >= MAX_DEPTH:
         return None  # 深度到顶，剪枝
     # The running turn owns all bot mentions on a steering message.
-    msg = conn.execute("SELECT mentions, need_reply FROM messages WHERE id=? AND NOT EXISTS "
+    # req#189：已撤回消息的 @ 边失效——不产生发言位（父消息不存在同判）。
+    msg = conn.execute("SELECT mentions, need_reply FROM messages WHERE id=? AND retract_by IS NULL AND NOT EXISTS "
                        "(SELECT 1 FROM steer_messages WHERE message_id=messages.id)", (msg_id,)).fetchone()
     if msg is None:
         return None
@@ -429,15 +430,25 @@ def _next_speaker(conn: sqlite3.Connection, thread_id: int, through_id: int = MA
     current = conn.execute("SELECT turn_profile,turn_parent_id FROM threads WHERE id=?", (thread_id,)).fetchone()
     if current and current["turn_profile"]:
         p, parent = current["turn_profile"], current["turn_parent_id"]
+        # req#189：发言位有效性统一判定——@ 边看父消息未撤回，
+        # 普通发言位看该轮次仍有可见用户输入；失效则不再续用，交给下方重排。
+        if parent is not None:
+            prow = conn.execute("SELECT retract_by FROM messages WHERE id=?", (parent,)).fetchone()
+            parent_valid = prow is not None and not prow["retract_by"]
+        else:
+            parent_valid = _root_turn_viable(conn, thread_id, cur_round, through_id)
         slot = f"e:{parent}:{p}" if parent is not None else f"r:{cur_round}:{p}"
         responded = _edge_responded(conn, parent, p, through_id) if parent is not None else _round_spoken(conn, thread_id, cur_round, p, through_id)
-        if p in members and not db.is_builtin_user(p) and slot not in skipped and not responded:
+        if parent_valid and p in members and not db.is_builtin_user(p) and slot not in skipped and not responded:
             depth = 0
             if parent is not None:
                 row = conn.execute("SELECT depth FROM messages WHERE id=?", (parent,)).fetchone()
                 depth = (row["depth"] if row else 0) + 1
             return {"profile": p, "parent_id": parent, "round": cur_round, "depth": depth}
 
+    # req#189：轮次根发言位按轮次来源判定（与续用/撤回/出队同一口径）——
+    # 失效轮次不建位、不跳轮，直接收口；正常推进（round_origin='progress'）
+    # 与空建开场照常轮转。
     round_no = max(1, cur_round)
     active_members = set(members)  # req#169 缺陷②：DFS @ 边只认可唤醒成员
     while round_no <= cur_round + 200:  # 防死循环上限
@@ -450,41 +461,74 @@ def _next_speaker(conn: sqlite3.Connection, thread_id: int, through_id: int = MA
                                  through_id, active_members)
             if reply:
                 return reply
-        for p in members:
-            slot = f"r:{round_no}:{p}"
-            if slot in skipped:
-                continue
-            if not _round_spoken(conn, thread_id, round_no, p, through_id):
-                if db.is_builtin_user(p):
-                    continue  # 不唤醒 user（人主动发言，不阻塞轮次）
-                return {"profile": p, "parent_id": None, "round": round_no, "depth": 0}
-            # p 已独立发言，DFS 它的子树（@ 边）
-            p_msg = conn.execute(
-                "SELECT id FROM messages "
-                "WHERE thread_id=? AND sender=? AND round=? AND parent_id IS NULL AND id<=? ORDER BY id LIMIT 1",
-                (thread_id, p, round_no, through_id),
-            ).fetchone()
-            if p_msg:
-                sub = _dfs_subtree(conn, thread_id, p_msg["id"], round_no, 0, skipped,
-                                   through_id, active_members)
-                if sub:
-                    return sub
-        # 本轮所有成员独立发言完（或 user 跳过）
+        # 循环进入下一轮时已确认上一轮完成且有实质发言，库中仍是上一轮的来源。
+        advancing = round_no > max(1, cur_round)
+        if advancing or _root_turn_viable(conn, thread_id, round_no, through_id):
+            for p in members:
+                slot = f"r:{round_no}:{p}"
+                if slot in skipped:
+                    continue
+                if not _round_spoken(conn, thread_id, round_no, p, through_id):
+                    if db.is_builtin_user(p):
+                        continue  # 不唤醒 user（人主动发言，不阻塞轮次）
+                    return {"profile": p, "parent_id": None, "round": round_no, "depth": 0}
+                # p 已独立发言，DFS 它的子树（@ 边）
+                p_msg = conn.execute(
+                    "SELECT id FROM messages "
+                    "WHERE thread_id=? AND sender=? AND round=? AND parent_id IS NULL AND id<=? ORDER BY id LIMIT 1",
+                    (thread_id, p, round_no, through_id),
+                ).fetchone()
+                if p_msg:
+                    sub = _dfs_subtree(conn, thread_id, p_msg["id"], round_no, 0, skipped,
+                                       through_id, active_members)
+                    if sub:
+                        return sub
+        # 本轮找不到发言位：
+        # - 未完成（还有成员未发言/未弃权）→ 收口，不跳轮（跳轮会在无消息时重新唤醒空话题）
+        # - 完成且全员 pass/弃权 → 收口
+        # - 完成且有实质发言 → 进入下一轮（正常轮次推进）
+        if not _round_complete(conn, thread_id, round_no, members, through_id):
+            return None
         if _round_all_pass(conn, thread_id, round_no, members, through_id):
             return None  # 全员 pass/弃权 → 收口
         round_no += 1
     return None
 
 
+def _round_complete(conn: sqlite3.Connection, thread_id: int, round_no: int,
+                    members: list[str], through_id: int) -> bool:
+    """req#189：本轮所有活跃 bot 成员都已独立发言或弃权（只判完成，不判内容）。
+
+    `_round_all_pass` 对「成员尚未发言」也返回 False，不能单独当作正常推进
+    判据；推进判据是本函数 + 全员 pass 的区分。
+    """
+    skipped = _skipped(conn, thread_id)
+    for p in members:
+        if db.is_builtin_user(p):
+            continue
+        if f"r:{round_no}:{p}" in skipped:
+            continue
+        if not _round_spoken(conn, thread_id, round_no, p, through_id):
+            return False
+    return True
+
+
 def _set_turn(
     conn: sqlite3.Connection, thread_id: int, profile: str, parent_id: int | None, round_no: int
 ) -> None:
-    """记录「当前轮到谁 + parent_id + 轮次 + 唤醒时间戳」（超时跳过用）。"""
+    """记录「当前轮到谁 + parent_id + 轮次 + 唤醒时间戳」（超时跳过用）。
+
+    req#189：推进到更高轮次（round_no > 当前 round 且 > 1）时标记轮次来源为
+    「正常推进」；同一轮内换人/续用不改来源（首轮来源由开场规则判定）。
+    """
     current = conn.execute("SELECT turn_profile,turn_parent_id,round FROM threads WHERE id=?", (thread_id,)).fetchone()
     if current and (current["turn_profile"], current["turn_parent_id"], current["round"]) == (profile, parent_id, round_no):
         return
+    origin = ""
+    if round_no > 1 and current is not None and round_no > current["round"]:
+        origin = ", round_origin='progress'"
     conn.execute(
-        "UPDATE threads SET turn_profile=?, turn_parent_id=?, turn_wake_at=?, round=? WHERE id=?",
+        f"UPDATE threads SET turn_profile=?, turn_parent_id=?, turn_wake_at=?, round=?{origin} WHERE id=?",
         (profile, parent_id, db.now_iso(), round_no, thread_id),
     )
 
@@ -495,6 +539,72 @@ def _clear_turn(conn: sqlite3.Connection, thread_id: int) -> None:
         "UPDATE threads SET turn_profile='', turn_parent_id=NULL, turn_wake_at='' WHERE id=?",
         (thread_id,),
     )
+
+
+def _release_turn(conn: sqlite3.Connection, thread_id: int, profile: str, *,
+                  parent_id: int | None, round_no: int) -> bool:
+    """req#189：条件释放失效发言位——仅当 turn 仍是该 profile 的同一发言位时清除。
+
+    条件更新保护并发新设的发言位：@ 边按 turn_parent_id 精确匹配，普通发言位
+    按 turn_parent_id IS NULL + round 匹配。返回是否真的清除。
+    """
+    if parent_id is not None:
+        cur = conn.execute(
+            "UPDATE threads SET turn_profile='', turn_parent_id=NULL, turn_wake_at='' "
+            "WHERE id=? AND status='open' AND turn_profile=? AND turn_parent_id=?",
+            (thread_id, profile, parent_id))
+    else:
+        cur = conn.execute(
+            "UPDATE threads SET turn_profile='', turn_parent_id=NULL, turn_wake_at='' "
+            "WHERE id=? AND status='open' AND turn_profile=? AND turn_parent_id IS NULL AND round=?",
+            (thread_id, profile, round_no))
+    return cur.rowcount == 1
+
+
+def _root_turn_viable(conn: sqlite3.Connection, thread_id: int, round_no: int,
+                      through_id: int = MAX_MESSAGE_ID) -> bool:
+    """req#189：普通发言位（turn_parent 为空）按轮次来源判定（建位/续用/撤回/出队共用）。
+
+    - 首轮：输入 = 开场消息（round 0/NULL 的首条，任何发送者）+ 本轮用户消息。
+      无任何记录（空建话题）→ 有效；有记录且全部撤回 → 失效。
+    - 第 2 轮起：本轮有可见用户消息 → 有效；否则按 threads.round_origin：
+      'progress'（正常轮次推进）→ 有效；'user'（用户新消息开启/收口恢复）→ 失效；
+      空串（存量）→ 本轮无用户消息即有效（保护升级瞬间进行中的多轮）。
+    """
+    if round_no <= 1:
+        inputs = conn.execute(
+            "SELECT retract_by FROM messages WHERE thread_id=? AND sender='user' "
+            "AND round=? AND id<=?",
+            (thread_id, round_no, through_id),
+        ).fetchall()
+        opening = conn.execute(
+            "SELECT retract_by FROM messages WHERE thread_id=? AND (round=0 OR round IS NULL) "
+            "AND id<=? ORDER BY id LIMIT 1",
+            (thread_id, through_id),
+        ).fetchone()
+        if opening is not None:
+            inputs.append(opening)
+        if not inputs:
+            return True  # 空建话题：开场轮照常轮转
+        return any(r["retract_by"] is None for r in inputs)
+    visible = conn.execute(
+        "SELECT 1 FROM messages WHERE thread_id=? AND sender='user' AND round=? "
+        "AND retract_by IS NULL AND id<=? LIMIT 1",
+        (thread_id, round_no, through_id),
+    ).fetchone() is not None
+    if visible:
+        return True
+    row = conn.execute("SELECT round_origin FROM threads WHERE id=?", (thread_id,)).fetchone()
+    origin = row["round_origin"] if row else ""
+    if origin == "progress":
+        return True
+    if origin == "user":
+        return False
+    # 存量（无来源标记）：本轮无用户消息 → 放行（保护进行中的多轮不被升级打死）。
+    return conn.execute(
+        "SELECT 1 FROM messages WHERE thread_id=? AND sender='user' AND round=? AND id<=? LIMIT 1",
+        (thread_id, round_no, through_id),
+    ).fetchone() is None
 
 
 TURN_TIMEOUT_SECONDS = 180  # 顺序唤醒超时：轮到谁 3 分钟没表态 → 弃权跳过（对齐扫描器周期，req#30：300→180）
@@ -706,8 +816,10 @@ def route_message(
         if thread["status"] == "settled":
             if sender != "user":
                 raise RouteError("话题已收口，等待用户新消息恢复讨论。", 409)
+            # req#189：收口后由用户新消息恢复——轮次来源标记「用户开启」，
+            # 该轮唯一输入被撤回时判定失效并回到收口。
             conn.execute("UPDATE threads SET status='open',round=round+1,turn_profile='',"
-                         "turn_parent_id=NULL,turn_wake_at='' WHERE id=?", (thread_id,))
+                         "turn_parent_id=NULL,turn_wake_at='',round_origin='user' WHERE id=?", (thread_id,))
         if sender != "user" and sender not in _thread_members(conn, thread_id):
             raise RouteError("你不是该话题成员。", 400)
         if sender_type == "bot":
