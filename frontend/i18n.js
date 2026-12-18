@@ -1419,6 +1419,9 @@
     "hud_supplement": { zh: "补充：", en: "supplement:" },
     "new_role_aria": { zh: "新角色名称", en: "New role name" },
     "mentions_you": { zh: "提到我", en: "Mentions you" },
+    "nt_title": { zh: "{0}：{1} 条新消息 @你", en: "{0}: {1} new message(s) mention you" },
+    "nt_p2p": { zh: "点对点", en: "Direct" },
+    "nt_unknown_topic": { zh: "未知话题", en: "Unknown topic" },
     "stop_bot": { zh: "停止", en: "Stop" },
     "pj_display_name_placeholder": { zh: "例如：小夏", en: "e.g. Summer" },
 

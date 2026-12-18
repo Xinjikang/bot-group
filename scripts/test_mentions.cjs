@@ -15,7 +15,7 @@ const ctx = {S: {currentThread: null, members: [
 ], threads: [{id: 1, members: '["a","off","user"]'}, {id: 2, members: ['b']}]},
   $: selector => selector === '#mention-pop' ? popup : main,
   safeJSON: (text, fallback) => { try { return JSON.parse(text); } catch { return fallback; } },
-  bindCommandInput() {}, esc: String, window: {innerHeight: 800}};
+  bindCommandInput() {}, esc: String, window: {innerHeight: 800, t: require('./i18n_vm_stub.cjs')}};
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync('frontend/member_identity.js', 'utf8'), ctx);
 vm.runInContext(source, ctx);

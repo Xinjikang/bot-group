@@ -102,11 +102,12 @@ class RetractTests(unittest.TestCase):
         self.assertIn("404", str(ctx.exception))
 
     def test_retract_expires_pending_inbox(self):
-        """撤回后该消息的 pending inbox 作废。"""
+        """撤回后该消息的 pending inbox 置 seen（req#189：撤回即视为已处理）。"""
         self._retract(1, "architect", kind="bot")
         row = self.conn.execute(
-            "SELECT status FROM inbox WHERE message_id=1 AND profile='default'").fetchone()
-        self.assertEqual(row["status"], "expired")
+            "SELECT status, seen_at FROM inbox WHERE message_id=1 AND profile='default'").fetchone()
+        self.assertEqual(row["status"], "seen")
+        self.assertIsNotNone(row["seen_at"])
 
     def test_retract_does_not_touch_content(self):
         """append-only 红线：content 永不被 UPDATE。"""

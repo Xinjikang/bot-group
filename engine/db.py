@@ -124,6 +124,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_hermes_execution_cleanup(conn)
     _migrate_add_column(conn, "inbox", "relay_execution_id", "TEXT")
     _migrate_add_column(conn, "steer_operations", "message_id", "INTEGER REFERENCES messages(id)")
+    # req#189：轮次来源（正常推进/用户开启），普通发言位有效性判定依据。
+    _migrate_add_column(conn, "threads", "round_origin", "TEXT NOT NULL DEFAULT ''")
     # req#101: additive readiness contract; ALTER DEFAULT backfills existing rows.
     # Repeated initialization preserves states owned by future setup workflows.
     with conn:

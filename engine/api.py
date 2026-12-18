@@ -2403,7 +2403,7 @@ def get_inbox(
                    m.sender_type, m.content, m.mentions, m.thread_id, m.project, m.need_reply
             FROM inbox i
             JOIN messages m ON m.id = i.message_id
-            WHERE i.profile = ? AND i.status = 'pending' {kind_clause}
+            WHERE i.profile = ? AND i.status = 'pending' AND m.retract_by IS NULL {kind_clause}
             ORDER BY {order}
             LIMIT ?
             """,
@@ -2426,12 +2426,12 @@ def get_inbox(
         count_params = (profile, project) if kind == "work" else (profile,)
         p2p = conn.execute(
             "SELECT COUNT(*) AS n FROM inbox i JOIN messages m ON m.id=i.message_id "
-            "WHERE i.profile=? AND i.status='pending' AND m.thread_id IS NULL" + count_scope,
+            "WHERE i.profile=? AND i.status='pending' AND m.thread_id IS NULL AND m.retract_by IS NULL" + count_scope,
             count_params,
         ).fetchone()["n"]
         thr = conn.execute(
             "SELECT COUNT(*) AS n FROM inbox i JOIN messages m ON m.id=i.message_id "
-            "WHERE i.profile=? AND i.status='pending' AND m.thread_id IS NOT NULL" + count_scope,
+            "WHERE i.profile=? AND i.status='pending' AND m.thread_id IS NOT NULL AND m.retract_by IS NULL" + count_scope,
             count_params,
         ).fetchone()["n"]
         # req#82 退化分页（I2/R1）：分页模式下 has_more = 固定上界内、当前页之后是否
@@ -2442,7 +2442,7 @@ def get_inbox(
             has_more = conn.execute(
                 "SELECT 1 FROM inbox i JOIN messages m ON m.id=i.message_id "
                 "WHERE i.profile=? AND i.status='pending' AND m.thread_id IS NULL "
-                "AND m.project=? AND m.id > ? AND m.id <= ? LIMIT 1",
+                "AND m.project=? AND m.retract_by IS NULL AND m.id > ? AND m.id <= ? LIMIT 1",
                 (profile, project, last_id, upper_id),
             ).fetchone() is not None
         # agents.md 不再经 /inbox 返回：方案B终案（07e6d5f）后 agents.md 只走
@@ -2475,7 +2475,7 @@ def get_thread(id: int, profile: str = "", x_group_profile: Optional[str] = Head
         if thread is None:
             raise HTTPException(status_code=404, detail=f"thread {id} not found")
         msgs = conn.execute(
-            "SELECT * FROM messages WHERE thread_id = ? ORDER BY id ASC", (id,)
+            "SELECT * FROM messages WHERE thread_id = ? AND retract_by IS NULL ORDER BY id ASC", (id,)
         ).fetchall()
 
         # 请求者的已读水位线 + 最新 seq
@@ -2747,7 +2747,7 @@ def post_message_retract(message_id: int, body: dict[str, Any],
     conn = _conn()
     try:
         msg = conn.execute(
-            "SELECT id, sender, thread_id, retract_by FROM messages WHERE id=?", (message_id,)
+            "SELECT id, sender, thread_id, retract_by, round FROM messages WHERE id=?", (message_id,)
         ).fetchone()
         if msg is None:
             raise HTTPException(status_code=404, detail=f"message {message_id} not found")
@@ -2761,12 +2761,45 @@ def post_message_retract(message_id: int, body: dict[str, Any],
             "UPDATE messages SET retract_by=?, retract_at=? WHERE id=?",
             (requester, ts, message_id),
         )
-        # 作废这条消息造成的 pending inbox 行（已 @ 的 bot 不再被唤醒）
+        # 撤回即视为已处理：该消息 pending 收件箱行置 seen（与「发言即已读」同语义，
+        # 已 @ 的 bot 不再被唤醒处理这条；读取与计数另有 retract_by 过滤兜底）。
         conn.execute(
-            "UPDATE inbox SET status='expired', closed_by=? "
+            "UPDATE inbox SET status='seen', seen_at=? "
             "WHERE message_id=? AND status='pending'",
-            (message_id, message_id),
+            (ts, message_id),
         )
+        # req#189 返修：该消息若是其话题当前发言位的父消息（@ 边发言位），或
+        # 普通发言位按轮次来源判定失效（首轮输入全部撤回 / 用户开启的轮次输入
+        # 被撤回）时，撤回即条件释放发言位并重排——已排队/待投递的唤醒不再
+        # 空投递；候选限定消息所属话题，不触碰其他话题同轮发言位；条件更新
+        # 保护并发新设的发言位。
+        if msg["thread_id"] is not None:
+            from . import router, topic_dispatch
+            candidates = conn.execute(
+                "SELECT id, round, turn_profile, turn_parent_id FROM threads "
+                "WHERE id=? AND status='open' AND "
+                "(turn_parent_id=? OR (turn_parent_id IS NULL AND turn_profile != ''))",
+                (msg["thread_id"], message_id),
+            ).fetchall()
+            # 开场消息 round=0/NULL 对齐首轮发言位（round=1）。
+            mapped_round = max(msg["round"] or 0, 1)
+            released = []
+            for row in candidates:
+                if row["turn_parent_id"] == message_id:
+                    ok = router._release_turn(conn, row["id"], row["turn_profile"],
+                                              parent_id=message_id, round_no=row["round"])
+                elif (mapped_round == row["round"]
+                      and not router._root_turn_viable(conn, row["id"], row["round"])):
+                    ok = router._release_turn(conn, row["id"], row["turn_profile"],
+                                              parent_id=None, round_no=row["round"])
+                else:
+                    ok = False
+                if ok:
+                    released.append(row["id"])
+            for tid in released:
+                topic_dispatch.schedule(conn, tid, None)
+            if released:
+                topic_dispatch.changed.set()
         conn.commit()
         # req#51 task#94：事件自包含撤回者/时间——前端按 message_id 就地 patch 需要
         # 这两个值，不能只发 id 让前端假占位或重拉（群总览 since_id 增量拉不到已加载消息）。

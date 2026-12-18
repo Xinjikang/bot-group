@@ -136,6 +136,25 @@ def process_one(conn) -> bool:
             ):
                 _discard_queued(conn, candidate["id"], "superseded topic turn")
                 continue
+            # req#189 返修：投递前核对发言位有效性——@ 边看父消息未撤回，普通
+            # 发言位看该轮次仍有可见用户输入。失效则本次不投递，条件释放发言位
+            # 并重排。仅作废失效锚点，不按空快照吞掉正常发言轮次。
+            if thread["turn_parent_id"] is not None:
+                prow = conn.execute("SELECT retract_by FROM messages WHERE id=?",
+                                    (thread["turn_parent_id"],)).fetchone()
+                stale_turn = prow is None or prow["retract_by"]
+            else:
+                from . import router as _router
+                stale_turn = not _router._root_turn_viable(conn, candidate["thread_id"], thread["round"])
+            if stale_turn:
+                from . import router as _router
+                from . import topic_dispatch as _topic_dispatch
+                _router._release_turn(conn, candidate["thread_id"], candidate["profile"],
+                                      parent_id=thread["turn_parent_id"], round_no=thread["round"])
+                _topic_dispatch.schedule(conn, candidate["thread_id"], None)
+                _topic_dispatch.changed.set()
+                _discard_queued(conn, candidate["id"], "turn parent retracted")
+                continue
             if candidate["trigger"].startswith("recover:chat:"):
                 parent = thread["turn_parent_id"]
                 expected = f"recover:chat:{thread['round']}:{parent if parent is not None else 'root'}"

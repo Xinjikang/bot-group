@@ -69,3 +69,26 @@ function seed(local, cursor = 10, pending = [{id: 5, thread_id: null}]) {
   assert.equal(second.button.hidden, true, 'storage events update the other page');
 }
 console.log('PASS: stale page merge, storage failure reload, newer unread preservation and storage event');
+
+// A notification can arrive after a scan's query but before its response.
+async function overlappingScan() {
+  const {ctx} = tab(storage());
+  let release, calls = 0;
+  const notified = [];
+  ctx.desktopNotifications = {observe(messages, initial) {
+    if (!initial) notified.push(...messages.map(m => m.id));
+  }};
+  ctx.api = async () => {
+    if (++calls === 1) return new Promise(resolve => { release = resolve; });
+    return {messages: [{id: 11, project: 'p', sender_type: 'bot', mentions: ['user']}]};
+  };
+  const scan = ctx.messageNavigation.refresh();
+  const arrivals = [ctx.messageNavigation.refresh(), ctx.messageNavigation.refresh()];
+  assert.equal(calls, 1);
+  release({messages: [{id: 10, project: 'p', sender_type: 'bot', mentions: ['user']}]});
+  await Promise.all([scan, ...arrivals]);
+  assert.equal(calls, 2, 'coalesce arrivals into one follow-up scan');
+  assert.deepEqual(notified, [11], 'only the new mention should alert');
+  console.log('PASS: new mentions during initial scan reach desktop notifications');
+}
+overlappingScan().catch(error => { console.error(error); process.exitCode = 1; });
